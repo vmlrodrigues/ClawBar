@@ -750,8 +750,17 @@ matters most — scraping past the limit versus blowing through it twice over ca
 different responses.
 
 Chevrons sit **outside** the right edge, in the popover's padding: `›` for 100–124%, `››`
-for 125–174%, `›››` beyond. They read as "off the end of the scale", and cost the bar no
-width, so a full bar always means the same quantity. Rescaling the bar to fit 200% was
+for 125–174%, `›››` beyond. They read as "off the end of the scale", so a full bar always
+means the same quantity.
+
+They cost the bar 6pt, and originally cost it nothing — which was the bug. The popover's
+14pt padding was sized when only one chevron could appear. One needs 8.9pt and two need
+12.7pt, so both fit and the gap went unnoticed for months; three need 16.6pt, and at a
+projected 205% the third was clipped by the window edge, measured 0.5pt from it. Widening
+the popover does not help: the bar widens with it, so the chevrons still begin 3pt past a
+longer bar against the same padding. The bar now ends 6pt short instead, which puts three
+chevrons 4.5pt inside the edge. The gutter applies to every row whether it projects or not,
+because two bars of different lengths in one popover look broken. Rescaling the bar to fit 200% was
 rejected for exactly that reason — the same visual would represent different amounts
 depending on the projection, and the current-usage fill would move for reasons unrelated
 to usage.

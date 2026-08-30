@@ -20,6 +20,19 @@ struct WindowRow: View {
     /// dominates the row — it looked good only next to 5.
     private static let barHeight: CGFloat = 10
 
+    /// Space the bar gives up so the chevrons have somewhere to live.
+    ///
+    /// They sit outside the bar's right edge, in the popover's 14pt padding — which was
+    /// sized when only one could appear. One needs 8.9pt and two need 12.7pt, so both fit
+    /// and nobody noticed; three need 16.6pt and get clipped by the window edge. Widening
+    /// the popover does not help, because the bar widens with it and the chevrons still
+    /// start 3pt past a longer bar against the same padding.
+    ///
+    /// So the bar ends 6pt short instead, putting three chevrons 3.4pt inside the window
+    /// edge. Applied to every row, projection or not: two bars of different lengths in one
+    /// popover would look broken, and 6pt of 280 is not a meaningful loss of scale.
+    private static let chevronGutter: CGFloat = 6
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -108,6 +121,7 @@ struct WindowRow: View {
                 }
             }
             .frame(height: Self.barHeight)
+            .padding(.trailing, Self.chevronGutter)
 
             // A caret sitting directly under the projected point, so the number is
             // anchored to the place it refers to instead of floating at the margin.
@@ -126,6 +140,7 @@ struct WindowRow: View {
                     // sit 3pt beyond the bar's right edge and one row up, so nothing here
                     // can reach them.
                     .padding(.top, 3)
+                    .padding(.trailing, Self.chevronGutter)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .help(projectionDetail(projection))
             } else if let projection {
@@ -155,6 +170,7 @@ struct WindowRow: View {
                     .help(projectionDetail(projection))
                 }
                 .frame(height: 12)
+                .padding(.trailing, Self.chevronGutter)
             }
 
             Text(subtitle)
