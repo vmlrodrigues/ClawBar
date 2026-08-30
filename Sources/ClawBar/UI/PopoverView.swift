@@ -33,6 +33,14 @@ struct WindowRow: View {
     /// popover would look broken, and 6pt of 280 is not a meaningful loss of scale.
     private static let chevronGutter: CGFloat = 6
 
+    /// Gap between the caret and its label, on whichever side the label lands.
+    ///
+    /// Named because the flip threshold has to know it. Placing the label at `x + 7` while
+    /// testing whether `x + labelWidth` overruns the row makes the test 7pt too generous:
+    /// the label then stays unflipped and hangs past the row's right edge instead. With the
+    /// current 274pt row that band is a projected 67–69%, which is reachable.
+    private static let caretGap: CGFloat = 7
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -134,13 +142,11 @@ struct WindowRow: View {
                     .font(.system(size: 9, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(projectionColour(projection.outlook))
-                    // Flush right, so it lines up with the percentage directly above it
-                    // rather than floating at an arbitrary inset. The 20pt it used to carry
-                    // was clearance for the chevrons, which are no longer a concern: they
-                    // sit 3pt beyond the bar's right edge and one row up, so nothing here
-                    // can reach them.
+                    // Flush right, lining up with the percentage directly above it. It
+                    // deliberately does NOT take the chevron gutter: the chevrons are one
+                    // row up and this label cannot reach them, so insetting it would only
+                    // reintroduce the arbitrary float that flush-right was fixing.
                     .padding(.top, 3)
-                    .padding(.trailing, Self.chevronGutter)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .help(projectionDetail(projection))
             } else if let projection {
@@ -151,7 +157,7 @@ struct WindowRow: View {
                     // the other side of the caret. Clamping the whole group instead would
                     // slide the caret off the point it exists to indicate — which for a
                     // pointer is worse than useless.
-                    let flip = x + Self.labelWidth > geo.size.width
+                    let flip = x + Self.caretGap + Self.labelWidth > geo.size.width
                     ZStack(alignment: .topLeading) {
                         Text("▲")
                             .font(.system(size: 7))
@@ -160,11 +166,11 @@ struct WindowRow: View {
                             .font(.system(size: 9, weight: .medium))
                             .monospacedDigit()
                             .frame(width: Self.labelWidth, alignment: flip ? .trailing : .leading)
-                            // 7, not 3. The caret occupies x-3 to x+4, so a 3pt offset
-                            // put the label's right edge exactly on the caret's left edge
-                            // and the glyph collided with the "%". This clears it by the
-                            // same margin the unflipped side gets after the caret.
-                            .offset(x: flip ? x - Self.labelWidth - 7 : x + 7)
+                            // Symmetric about the caret, which occupies x-3 to x+4. An
+                            // earlier 3pt flipped offset put the label's right edge exactly
+                            // on the caret's left edge, so the glyph collided with the "%".
+                            .offset(x: flip ? x - Self.labelWidth - Self.caretGap
+                                            : x + Self.caretGap)
                     }
                     .foregroundStyle(projectionColour(projection.outlook))
                     .help(projectionDetail(projection))
