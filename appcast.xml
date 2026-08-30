@@ -3,6 +3,15 @@
   <channel>
     <title>ClawBar</title>
     <item>
+      <title>0.5.9</title>
+      <link>https://github.com/vmlrodrigues/ClawBar/releases/tag/v0.5.9</link>
+      <pubDate>Sun, 30 Aug 2026 14:03:15 +1000</pubDate>
+      <sparkle:version>74</sparkle:version>
+      <sparkle:shortVersionString>0.5.9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/vmlrodrigues/ClawBar/releases/download/v0.5.9/ClawBar-0.5.9.dmg" type="application/octet-stream" length="2997285" sparkle:edSignature="BT6oKwh3VK85o10bu/R4WEADY3RyNwYg9TIdBQMILAFzaOVj9DIvUXCiychnc+Md7a+ui2bRdiXV9svME/anBg==" />
+    </item>
+    <item>
       <title>0.5.8</title>
       <link>https://github.com/vmlrodrigues/ClawBar/releases/tag/v0.5.8</link>
       <pubDate>Wed, 19 Aug 2026 00:39:38 +1000</pubDate>
