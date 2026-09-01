@@ -95,9 +95,30 @@ updates itself from here on, via Sparkle.
 
 ## How it works, and what that costs you
 
-There is no public API for subscription usage. Every documented endpoint — Admin Usage &
-Cost, Claude Code Analytics, Enterprise Analytics — is gated behind a Console organisation,
-which individual Pro and Max accounts do not have.
+There is no public API for subscription usage.
+
+That surprises people, because Anthropic *does* publish a usage API. The Admin endpoints
+`/v1/organizations/usage_report/messages` and `/cost_report` report token consumption
+broken down by model, workspace and service tier — genuinely detailed, genuinely
+documented. Two separate things stop it helping here.
+
+**It needs an Admin key** (`sk-ant-admin…`), issued by an admin of a Console organisation.
+Individual Pro and Max accounts have no such organisation, so there is nobody to issue one
+and nothing to issue it against. The same applies to Claude Code Analytics and Enterprise
+Analytics.
+
+**And it measures a different ledger.** Those endpoints report *API platform spend* —
+tokens billed against a pay-as-you-go account. Your Pro or Max plan is a *subscription
+entitlement*: a 5-hour session window and a weekly cap, which are not billed per token and
+do not appear in that accounting at all. The two get conflated constantly, but they are
+separate systems. Even an enterprise customer with unrestricted Admin access could not
+build ClawBar from those endpoints — they would learn how many tokens their API keys
+burned, not how much of their plan was left. On a subscription-only account the honest
+answer is zero, because nothing is being spent on the platform.
+
+That distinction is also why ClawBar cannot show everything Claude's own Usage panel does.
+The panel has a per-model weekly meter; no rate-limit header carries it, and the Admin API
+cannot reach it either, because it lives on the subscription side too.
 
 So ClawBar makes one minimal request to `/v1/messages` and reads the
 `anthropic-ratelimit-unified-*` **response headers**. The reply is discarded; the headers
