@@ -8,10 +8,13 @@ final class PollScheduler {
     /// The interval the pending timer was armed with, so an unchanged tier is a no-op.
     private var scheduledInterval: TimeInterval??
     private var isSuspended = false
+    private var scheduledRetryAt: Date?
 
     private let poll: () async -> Void
     var idleFor: () -> TimeInterval = { .infinity }
     var worstPercent: () -> Int = { 0 }
+    var retryAt: () -> Date? = { nil }
+    var canPoll: () -> Bool = { true }
 
     init(poll: @escaping () async -> Void) {
         self.poll = poll
@@ -37,6 +40,7 @@ final class PollScheduler {
     /// poll and whenever the inputs change (activity, preference, utilization).
     func reschedule() {
         let wanted = currentInterval
+        let retry = retryAt()
 
         // Leave a pending timer alone when the interval has not changed.
         //
@@ -46,17 +50,19 @@ final class PollScheduler {
         // the timer never reached zero and a poll only happened once activity stopped
         // for a full minute — the harder you worked, the less often it refreshed, which
         // is precisely inverted from the intent.
-        if timer != nil, scheduledInterval == wanted { return }
+        if timer != nil, scheduledInterval == wanted, scheduledRetryAt == retry, canPoll() { return }
 
         timer?.cancel()
         timer = nil
         scheduledInterval = wanted
-        guard !isSuspended, let interval = wanted else { return }
+        scheduledRetryAt = retry
+        guard !isSuspended, canPoll(), let interval = wanted else { return }
 
         let t = DispatchSource.makeTimerSource(queue: .main)
         // Generous leeway lets the OS coalesce this with other timers — the single
         // biggest power win available to a background menu bar app.
-        t.schedule(deadline: .now() + interval, leeway: .seconds(max(1, Int(interval / 4))))
+        let delay = max(interval, retry?.timeIntervalSinceNow ?? 0)
+        t.schedule(deadline: .now() + delay, leeway: .seconds(max(1, Int(interval / 4))))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             Task { @MainActor in

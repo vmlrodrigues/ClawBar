@@ -98,14 +98,14 @@ updates itself from here on, via Sparkle.
 There is no public API for subscription usage.
 
 That surprises people, because Anthropic *does* publish a usage API. The Admin endpoints
-`/v1/organizations/usage_report/messages` and `/cost_report` report token consumption
+`/v1/organizations/usage_report/messages` and `/v1/organizations/cost_report` report API usage and cost
 broken down by model, workspace and service tier — genuinely detailed, genuinely
 documented. Two separate things stop it helping here.
 
 **It needs an Admin key** (`sk-ant-admin…`), issued by an admin of a Console organisation.
-Individual Pro and Max accounts have no such organisation, so there is nobody to issue one
-and nothing to issue it against. The same applies to Claude Code Analytics and Enterprise
-Analytics.
+An individual subscription alone does not grant Admin API access. Eligible plans can now
+link a Console organisation for [monthly API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans),
+but that does not turn API accounting into a subscription allowance endpoint.
 
 **And it measures a different ledger.** Those endpoints report *API platform spend* —
 tokens billed against a pay-as-you-go account. Your Pro or Max plan is a *subscription
@@ -113,12 +113,11 @@ entitlement*: a 5-hour session window and a weekly cap, which are not billed per
 do not appear in that accounting at all. The two get conflated constantly, but they are
 separate systems. Even an enterprise customer with unrestricted Admin access could not
 build ClawBar from those endpoints — they would learn how many tokens their API keys
-burned, not how much of their plan was left. On a subscription-only account the honest
-answer is zero, because nothing is being spent on the platform.
+burned, not how much of their plan was left.
 
 That distinction is also why ClawBar cannot show everything Claude's own Usage panel does.
-The panel has a per-model weekly meter; no rate-limit header carries it, and the Admin API
-cannot reach it either, because it lives on the subscription side too.
+The panel can have per-model weekly meters; those were not present in the response
+headers observed by ClawBar. The Admin API's per-model token accounting measures a different thing.
 
 So ClawBar makes one minimal request to `/v1/messages` and reads the
 `anthropic-ratelimit-unified-*` **response headers**. The reply is discarded; the headers
@@ -127,19 +126,17 @@ are the payload.
 Three consequences worth understanding before you rely on it.
 
 **These headers are undocumented.** They are not in Anthropic's published response-header
-table. They can change shape or vanish without notice, and if they do, ClawBar breaks.
+table. They can change shape or vanish without notice. ClawBar validates both windows,
+retains the last valid reading on failure, and marks usage unavailable rather than
+presenting missing data as zero. Retries back off and respect server retry instructions.
 [VERIFICATION.md](VERIFICATION.md) records exactly what was observed and how, so a future
 failure can be diagnosed rather than guessed at.
 
-**The figure can read one point below Claude's own Usage panel.** The header carries two
-decimal places of a 0–1 fraction — whole percentage points — and floors. So `0.47` means the
-truth is anywhere in 47.00–47.99%, while Claude's panel holds the real number and rounds it:
-47.6 shows there as 48%, and here as 47%.
-
-Both are honest about what they know. The precision is simply not in the header, and rounding
-up to chase the official figure would invent a digit that was never sent. It resolves itself
-as usage climbs. A consequence worth knowing: ClawBar can read low but never high, so the
-number is a floor on your usage, not a ceiling.
+**The figure can differ from Claude's Usage panel.** Observed fractions have whole-percentage
+precision: `0.47` displays as 47%. Differences may reflect reading times or server-side
+precision. We have not verified how Anthropic rounds internally, and cannot guarantee
+that ClawBar is always lower. ClawBar rounds the supplied fraction to the nearest whole
+percentage to avoid floating-point truncation errors; it does not add a speculative point.
 
 **Checking costs a request.** A tiny one — 8 input and 1 output token on Haiku, which did
 not move reported utilisation across 110 logged samples — but a real inference call, and it
@@ -171,8 +168,15 @@ have to read them.
 
 ```sh
 swift package resolve
-./Scripts/build.sh            # SIGN=0 to skip code signing
+./Scripts/build.sh            # signed ClawBar Dev preview; SIGN=0 for ad-hoc signing
 ```
+
+Local builds produce `dist/ClawBar Dev.app`, with a spanner in the menu bar and a
+separate app identity, preferences, Keychain entry and usage history. On first launch,
+the development app copies an existing ClawBar token into its own Keychain entry;
+replacing or removing that copy does not change the release token. Sparkle updates and
+launch-at-login changes are disabled. The installed release is not replaced.
+Build production explicitly with `BUILD_CHANNEL=release ./Scripts/build.sh`.
 
 Builds for the host architecture and signs it with the first Developer ID in your Keychain.
 Releases are Apple Silicon only; `--arch arm64 --arch x86_64` would make it universal if you

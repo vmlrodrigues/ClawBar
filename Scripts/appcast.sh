@@ -41,6 +41,9 @@ if ! xcrun stapler validate "$DMG" >/dev/null 2>&1; then
 fi
 
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
+[ "$(plist ClawBarBuildChannel 2>/dev/null)" = "release" ] || {
+    echo "error: appcasts require an explicit release-channel bundle" >&2; exit 1;
+}
 VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"
 MIN_SYSTEM="$(plist LSMinimumSystemVersion)"
@@ -54,7 +57,7 @@ MIN_SYSTEM="$(plist LSMinimumSystemVersion)"
 # BUILD is the commit count, so a dirty tree also produces a build number that identifies a
 # commit whose contents are not what was built. Checking all three is cheap; each catches a
 # different way of getting here.
-if ! git -C "$ROOT" diff --quiet HEAD -- 2>/dev/null; then
+if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
     echo "error: uncommitted changes — commit the release's work before publishing." >&2
     echo "       Otherwise the tag lands on the previous commit and BUILD identifies" >&2
     echo "       source that was never built." >&2

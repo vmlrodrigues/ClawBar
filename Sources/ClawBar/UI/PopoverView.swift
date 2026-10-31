@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct WindowRow: View {
     let title: String
@@ -51,17 +52,18 @@ struct WindowRow: View {
                 // left to live while the weekly one it outranked had 5.3 days. Ranking
                 // two windows of wildly different lifespans by percentage is backwards
                 // exactly when it matters, so both the badge and the emphasis are gone.
+                Image(systemName: title == "Current session" ? "clock" : title == "All models" ? "calendar" : "wallet.bifold")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                 Spacer()
-                Text(window.map { "\($0.percent)%" } ?? "—")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                Text(window.map { "\($0.percent)% used" } ?? "—")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(window.map { Health.of($0.percent).swiftUIColor } ?? .secondary)
                     .help("""
-                          Claude's own Usage panel can show one point higher. The API \
-                          rounds this to two decimals before ClawBar sees it, so the \
-                          exact figure is not available here.
+                          Claude's Usage panel may differ because of reading times or \
+                          precision. This shows the percentage reported in the response headers.
                           """)
             }
 
@@ -95,7 +97,7 @@ struct WindowRow: View {
                     if let window {
                         Capsule()
                             .fill(Health.of(window.percent).swiftUIColor)
-                            .frame(width: max(3, geo.size.width * min(1, window.utilization)))
+                            .frame(width: window.utilization > 0 ? max(3, geo.size.width * min(1, window.utilization)) : 0)
                     }
                 }
                 // Chevrons as an *overlay*, not a sibling in the ZStack.
@@ -139,7 +141,7 @@ struct WindowRow: View {
             // label right-aligns beneath them.
             if let projection, projection.projectedPercent > 100 {
                 Text("projected \(projection.projectedPercent)%")
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(projectionColour(projection.outlook))
                     // Flush right, lining up with the percentage directly above it. It
@@ -163,7 +165,7 @@ struct WindowRow: View {
                             .font(.system(size: 7))
                             .offset(x: max(0, x - 3))
                         Text("projected \(projection.projectedPercent)%")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .monospacedDigit()
                             .frame(width: Self.labelWidth, alignment: flip ? .trailing : .leading)
                             // Symmetric about the caret, which occupies x-3 to x+4. An
@@ -203,7 +205,7 @@ struct WindowRow: View {
         case .mayRunOut:  lines.append("Close enough to the limit that it could go either way.")
         case .willRunOut: lines.append("Heading over the limit before the window resets.")
         }
-        lines.append("Accuracy falls off with distance — roughly 1.5 points per day projected.")
+        lines.append("An estimate assuming similar usage, not a guaranteed outcome.")
         return lines.joined(separator: "\n")
     }
 
@@ -231,7 +233,8 @@ struct PopoverView: View {
     /// countdown answers "how long must I wait". Neither substitutes for the other.
     private func resetLine(_ window: UsageWindow?) -> String {
         guard let window else { return "no data" }
-        return "resets \(resetDescription(window.resetsAt, relativeTo: now))"
+        guard window.resetsAt > now else { return "Window ended · awaiting a new reading" }
+        return "Resets \(resetDescription(window.resetsAt, relativeTo: now))"
              + " · in \(shortDuration(window.resetsAt.timeIntervalSince(now)))"
     }
 
@@ -239,13 +242,19 @@ struct PopoverView: View {
     /// claude.ai or the desktop app is invisible until the next refresh.
     private var isStale: Bool {
         guard let fetched = model.snapshot?.fetchedAt else { return false }
-        return now.timeIntervalSince(fetched) > 5 * 60
+        return now.timeIntervalSince(fetched) > 5 * 60 || windowEnded
+    }
+
+    private var windowEnded: Bool {
+        [model.snapshot?.session, model.snapshot?.weekly].compactMap { $0 }
+            .contains { $0.resetsAt <= now }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             header
-
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
             if case .noToken = model.state {
                 setupPrompt
             } else {
@@ -254,42 +263,34 @@ struct PopoverView: View {
                 Divider()
                 controls
             }
-
+            }.padding(14)
             // Always reachable. Previously this sat inside the `else`, which left
             // Settings — and therefore the keyboard shortcut — completely unreachable
             // until a token had been entered.
             Divider()
             footer
         }
-        .padding(14)
-        .frame(width: 308)
+        .frame(width: 330)
         .onReceive(ticker) { now = $0 }
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("Claude usage").font(.system(size: 13, weight: .semibold))
-            Spacer()
-            // Always occupies its space, merely invisible when idle. Appearing and
-            // disappearing would shunt the timestamp sideways on every poll — a twitch
-            // once a minute, forever.
-            ProgressView()
-                .controlSize(.small)
-                .scaleEffect(0.6)
-                .opacity(model.isRefreshing ? 1 : 0)
-                .frame(width: 14)
-            // Freshness sits above the numbers it qualifies. At the foot of the window
-            // you read 20%, believe it, and only then discover it was twelve minutes
-            // old — which is precisely backwards when the reading is stale.
-            if let snapshot = model.snapshot {
-                Text("Updated \(shortDuration(now.timeIntervalSince(snapshot.fetchedAt))) ago")
-                    .font(.system(size: 10))
-                    .foregroundStyle(isStale ? .orange : .secondary)
-                    .help(isStale
-                          ? "Older than 5 minutes. Usage from claude.ai or the desktop app is invisible to ClawBar until the next refresh."
-                          : "")
+        HStack(spacing: 9) {
+            ClawBarMark()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(CurrentBuild.displayName).font(.system(size: 14, weight: .semibold))
+                Text("Claude usage").font(.system(size: 11)).foregroundStyle(.secondary)
             }
+            Spacer()
+            Button { Task { await model.refresh() } } label: {
+                if model.isRefreshing { ProgressView().controlSize(.small) }
+                else { Image(systemName: "arrow.clockwise") }
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isRefreshing || !model.hasToken || (model.retryAt.map { $0 > now } ?? false))
+            .help("Refresh usage")
         }
+        .padding(14)
     }
 
     /// Both global shortcuts on one line, composed from whichever are actually bound.
@@ -337,15 +338,23 @@ struct PopoverView: View {
     private var banners: some View {
         switch model.state {
         case .needsAuth:
-            banner("Token rejected — it may have expired.", "exclamationmark.triangle.fill", .orange)
+            banner("Access rejected. Reconnect your Claude token.", "exclamationmark.triangle.fill", .orange)
+            Button("Reconnect…", action: openOnboarding).controlSize(.small)
         case .limited:
             banner("Rate limited. Showing the last known reading.", "hand.raised.fill", .orange)
         case .stale(let why):
-            banner("Stale: \(why)", "wifi.exclamationmark", .secondary)
+            banner("Showing the last reading. \(why)", "wifi.exclamationmark", .orange)
         case .failed(let why):
             banner(why, "xmark.octagon.fill", .red)
         default:
-            EmptyView()
+            if isStale {
+                banner(windowEnded ? "A usage window ended. Refresh for current usage."
+                       : "Reading is over 5 minutes old. Refresh for current usage.", "clock.badge.exclamationmark", .orange)
+            }
+        }
+        if model.state != .needsAuth, let retry = model.retryAt, retry > now {
+            Text("Next attempt after \(clockTime(retry))")
+                .font(.system(size: 10)).foregroundStyle(.secondary)
         }
     }
 
@@ -357,14 +366,14 @@ struct PopoverView: View {
     }
 
     private var windows: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             // The session projection is usually nil by design — it appears only when
             // heading somewhere worth knowing about. See sessionDisplayThreshold.
             WindowRow(title: "Current session",
                       subtitle: resetLine(model.snapshot?.session),
                       window: model.snapshot?.session,
                       projection: model.sessionProjection)
-
+            Divider()
             WindowRow(title: "All models",
                       subtitle: resetLine(model.snapshot?.weekly),
                       window: model.snapshot?.weekly,
@@ -373,6 +382,7 @@ struct PopoverView: View {
             // Only meaningful once credits are actually being consumed; the official
             // panel shows no meter at zero either.
             if let overage = model.snapshot?.overage, overage.utilization > 0 {
+                Divider()
                 WindowRow(title: "Usage credits",
                           subtitle: resetLine(overage),
                           window: overage)
@@ -399,20 +409,6 @@ struct PopoverView: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 6) {
-                Text("Format").font(.system(size: 11)).foregroundStyle(.secondary)
-                Picker("", selection: $prefs.barFormat) {
-                    // Each option labels itself with what it would render right now.
-                    ForEach(BarFormat.allCases) { format in
-                        Text(formatWindow(model.snapshot?.session, format: format, now: now)).tag(format)
-                    }
-                }
-                .pickerStyle(.menu).labelsHidden().controlSize(.small)
-                .disabled(prefs.barMode == .both)
-                if prefs.barMode == .both {
-                    Text("percent only").font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-            }
         }
     }
 
@@ -426,19 +422,22 @@ struct PopoverView: View {
                 .foregroundStyle(.secondary)
                 .help("Version and build number. The build number is what Sparkle compares when checking for updates.")
             Spacer()
-            Button { Task { await model.refresh() } } label: {
-                Image(systemName: "arrow.clockwise")
+            if let snapshot = model.snapshot {
+                HStack(spacing: 5) {
+                    Circle().fill(model.state == .ok && !isStale ? Color.green : Color.orange).frame(width: 5, height: 5)
+                    Text(now.timeIntervalSince(snapshot.fetchedAt) < 60 ? "Updated just now" : "Updated \(shortDuration(now.timeIntervalSince(snapshot.fetchedAt))) ago")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
             }
-            .controlSize(.small)
-            .disabled(model.isRefreshing || !model.hasToken)
-            .help("Refresh now")
 
             Button { openSettings() } label: {
                 Image(systemName: "gearshape")
             }
-            .controlSize(.small).help("Settings")
+            .buttonStyle(.plain).help("Settings")
 
-            Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
+            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                .buttonStyle(.plain).help("Quit ClawBar")
         }
+        .padding(.horizontal, 14).padding(.vertical, 11)
     }
 }

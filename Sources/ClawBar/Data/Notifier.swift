@@ -24,6 +24,11 @@ final class Notifier {
 
     private var states: [String: WindowState] = [:]
 
+    func reset() {
+        states.removeAll()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
+
     func requestAuthorization() {
         UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound]) { _, _ in }

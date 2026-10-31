@@ -33,6 +33,7 @@ final class ProjectionHistory {
     }
 
     private var samples: [Sample] = []
+    private var latestObservation: Sample?
     private let url: URL
 
     private static let retention: TimeInterval = 8 * 86_400
@@ -48,14 +49,20 @@ final class ProjectionHistory {
     /// so it widens honestly the further ahead it is guessing.
     private static let errorPointsPerDay = 1.5
 
-    init() {
-        url = UsageLog.directory.appending(path: "projection-history.json")
-        try? FileManager.default.createDirectory(at: UsageLog.directory,
+    init(directory: URL = UsageLog.directory) {
+        url = directory.appending(path: "projection-history.json")
+        try? FileManager.default.createDirectory(at: directory,
                                                  withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([Sample].self, from: data) {
             samples = decoded
         }
+    }
+
+    func clear() {
+        samples.removeAll()
+        latestObservation = nil
+        try? JSONEncoder().encode(samples).write(to: url, options: .atomic)
     }
 
     func record(_ snapshot: Snapshot) {
@@ -65,11 +72,13 @@ final class ProjectionHistory {
                             reset: weekly.resetsAt.timeIntervalSince1970,
                             su: snapshot.session?.utilization,
                             sr: snapshot.session?.resetsAt.timeIntervalSince1970)
+        latestObservation = sample
 
         // Keep every change, plus a heartbeat sample, but do not write on every poll.
         if let last = samples.last,
            last.u == sample.u,
            last.reset == sample.reset,
+           last.sr == sample.sr,
            last.su == sample.su,
            sample.t - last.t < Self.minimumGap {
             return
@@ -111,10 +120,17 @@ final class ProjectionHistory {
     static let sessionDisplayThreshold = 60
 
     func projection(for window: UsageWindow, kind: Kind = .weekly, now: Date = Date()) -> Projection? {
-        guard let base = baseline(for: window, kind: kind),
+        guard window.resetsAt > now,
+              let latest = latestObservation,
+              let latestReset = latest.reset(kind),
+              abs(latestReset - window.resetsAt.timeIntervalSince1970) < 1,
+              latest.utilization(kind) == window.utilization,
+              now.timeIntervalSince1970 - latest.t <= 5 * 60,
+              let base = baseline(for: window, kind: kind),
               let baseUtilization = base.utilization(kind) else { return nil }
 
-        let elapsedDays = (now.timeIntervalSince1970 - base.t) / 86_400
+        let observedAt = Date(timeIntervalSince1970: latest.t)
+        let elapsedDays = (latest.t - base.t) / 86_400
         // A five-hour window cannot wait a day for history; an hour is the equivalent
         // share of it.
         let minimumElapsed = kind == .weekly ? Self.minimumElapsedDays : 1.0 / 24
@@ -125,7 +141,7 @@ final class ProjectionHistory {
         guard consumed > 0 else { return nil }        // nothing used yet; no rate to fit
 
         let rate = consumed / elapsedDays
-        let remainingDays = max(0, window.resetsAt.timeIntervalSince(now)) / 86_400
+        let remainingDays = max(0, window.resetsAt.timeIntervalSince(observedAt)) / 86_400
         let projected = current + rate * remainingDays
 
         // Never claim more precision than the horizon supports.
@@ -141,7 +157,7 @@ final class ProjectionHistory {
 
         var limitReachedAt: Date?
         if rate > 0, projected > 100 {
-            limitReachedAt = now.addingTimeInterval((100 - current) / rate * 86_400)
+            limitReachedAt = observedAt.addingTimeInterval((100 - current) / rate * 86_400)
         }
 
         let percent = Int(projected.rounded())

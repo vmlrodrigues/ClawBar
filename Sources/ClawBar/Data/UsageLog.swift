@@ -17,7 +17,7 @@ final class UsageLog {
     static var directory: URL {
         FileManager.default
             .homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support/ClawBar")
+            .appending(path: "Library/Application Support/\(CurrentBuild.displayName)")
     }
 
     init?() {

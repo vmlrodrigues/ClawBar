@@ -14,10 +14,8 @@ struct UsageWindow: Equatable {
     /// in a hundred (0.29, 0.57, 0.58) read a point low that way. Rounding recovers the
     /// integer the server actually sent.
     ///
-    /// Separately, and unfixably: the server floors to two decimals before sending, so
-    /// `0.28` means anywhere in 28.00–28.99%. Claude's own Usage panel has the
-    /// full-precision figure and rounds it, so it can legitimately show one point higher.
-    /// Nothing here can recover that missing precision.
+    /// Readings have been observed at whole-percentage precision. Differences from
+    /// Claude's UI may reflect precision or timing; server-side flooring is unverified.
     var percent: Int { Int((utilization * 100).rounded()) }
 }
 
@@ -68,7 +66,7 @@ enum LoadState: Equatable {
     case loading
     case ok
     case stale(String)   // last good snapshot retained; message explains why
-    case limited         // 429 — carries NO headers, so cached state is all we have
+    case limited         // 429 — use valid response headers when available, otherwise cache
     case needsAuth
     case failed(String)
 }
@@ -91,7 +89,7 @@ func shortDuration(_ interval: TimeInterval) -> String {
 func bundleVersionString() -> String {
     let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-    return "\(short) (\(build))"
+    return "\(short) (\(build))" + (CurrentBuild.isDevelopment ? " Dev" : "")
 }
 
 /// A reset time you can actually plan around.

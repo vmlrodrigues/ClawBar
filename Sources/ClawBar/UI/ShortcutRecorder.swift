@@ -42,7 +42,7 @@ struct ShortcutRecorder: View {
 
                 if recording {
                     Text("⎋ to cancel")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                 } else {
                     // Always Clear, never Reset. One row offering to restore a factory
                     // combination while the other only offers to empty itself is two
@@ -62,7 +62,7 @@ struct ShortcutRecorder: View {
 
             if let rejected {
                 Text(rejected)
-                    .font(.system(size: 10)).foregroundStyle(.orange)
+                    .font(.system(size: 12)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

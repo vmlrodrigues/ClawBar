@@ -8,10 +8,14 @@ import Security
 /// the CLI has not refreshed recently. It also belongs to another application, and a
 /// differently-signed binary reading it triggers a Keychain access prompt.
 enum TokenStore {
-    static let service = "com.victorrodrigues.ClawBar"
+    static let service = CurrentBuild.isDevelopment ? "com.victorrodrigues.ClawBar.dev" : "com.victorrodrigues.ClawBar"
     static let account = "setup-token"
 
     static func read() -> String? {
+        read(service: service)
+    }
+
+    private static func read(service: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -28,6 +32,17 @@ enum TokenStore {
         return token
     }
 
+    /// One-time copy into the isolated development Keychain item. Never changes release credentials.
+    static func prepareDevelopmentToken() {
+        guard CurrentBuild.isDevelopment,
+              !UserDefaults.standard.bool(forKey: "developmentTokenPrepared") else { return }
+        if read() != nil {
+            UserDefaults.standard.set(true, forKey: "developmentTokenPrepared")
+        } else if let existing = read(service: "com.victorrodrigues.ClawBar"), write(existing) {
+            UserDefaults.standard.set(true, forKey: "developmentTokenPrepared")
+        }
+    }
+
     @discardableResult
     static func write(_ token: String) -> Bool {
         let identity: [String: Any] = [
@@ -35,22 +50,28 @@ enum TokenStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(identity as CFDictionary)   // upsert
-
-        var item = identity
-        item[kSecValueData as String] = Data(token.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-        item[kSecAttrLabel as String] = "ClawBar — Claude usage token"
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
+            kSecAttrLabel as String: "\(CurrentBuild.displayName) — Claude usage token",
+        ]
+        // Update in place so a failed write cannot erase the working token or its ACL.
+        let updated = SecItemUpdate(identity as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else { return false }
+        let item = identity.merging(attributes) { _, new in new }
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    static func delete() {
+    @discardableResult
+    static func delete() -> Bool {
         let identity: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(identity as CFDictionary)
+        let result = SecItemDelete(identity as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
     }
 
     /// Cheap sanity check so onboarding can reject an obvious paste error before

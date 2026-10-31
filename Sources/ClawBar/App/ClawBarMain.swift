@@ -106,7 +106,9 @@ enum ClawBarMain {
             let dark = CommandLine.arguments.contains("--dark")
             MainActor.assumeIsolated {
                 let renderer = ImageRenderer(
-                    content: SettingsView(updater: UpdaterController(), onReplaceToken: {})
+                    content: SettingsView(model: AppModel(), updater: UpdaterController(),
+                        initialPane: CommandLine.arguments.contains("--menu-bar") ? .menuBar : .general,
+                        onReplaceToken: {})
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .background(dark ? Color.black : Color.white)
                 )

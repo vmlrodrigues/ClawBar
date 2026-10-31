@@ -21,22 +21,29 @@ private final class UpdaterUIDelegate: NSObject, SPUStandardUserDriverDelegate {
 
 @MainActor
 final class UpdaterController: ObservableObject {
-    private let uiDelegate: UpdaterUIDelegate
-    private let controller: SPUStandardUpdaterController
+    private let uiDelegate: UpdaterUIDelegate?
+    private let controller: SPUStandardUpdaterController?
     private var cancellables = Set<AnyCancellable>()
 
     @Published private(set) var canCheck = false
     @Published var automaticallyChecks: Bool {
-        didSet { controller.updater.automaticallyChecksForUpdates = automaticallyChecks }
+        didSet { controller?.updater.automaticallyChecksForUpdates = automaticallyChecks }
     }
 
     init() {
+        guard !CurrentBuild.isDevelopment else {
+            uiDelegate = nil
+            controller = nil
+            automaticallyChecks = false
+            return
+        }
         let delegate = UpdaterUIDelegate()
         uiDelegate = delegate
         // Started manually below so the published properties are wired up first.
-        controller = SPUStandardUpdaterController(startingUpdater: false,
+        let controller = SPUStandardUpdaterController(startingUpdater: false,
                                                   updaterDelegate: nil,
                                                   userDriverDelegate: delegate)
+        self.controller = controller
         automaticallyChecks = controller.updater.automaticallyChecksForUpdates
 
         controller.updater.publisher(for: \.canCheckForUpdates)
@@ -47,11 +54,12 @@ final class UpdaterController: ObservableObject {
         controller.startUpdater()
     }
 
-    var lastCheck: Date? { controller.updater.lastUpdateCheckDate }
+    var lastCheck: Date? { controller?.updater.lastUpdateCheckDate }
 
     var version: String { bundleVersionString() }
 
     func checkForUpdates() {
+        guard let controller else { return }
         NSApp.activate()
         controller.updater.checkForUpdates()
     }

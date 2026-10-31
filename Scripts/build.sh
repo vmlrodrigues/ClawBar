@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds ClawBar.app and signs it with a Developer ID identity.
 #
-#   ./Scripts/build.sh                 release build, signed
+#   ./Scripts/build.sh                 isolated development build, signed
+#   BUILD_CHANNEL=release ./Scripts/build.sh  production build, signed
 #   SIGN=0 ./Scripts/build.sh          skip signing (local testing only)
 #
 # VERSION comes from the VERSION file and changes only when cutting a release — not on
@@ -21,7 +22,13 @@ set -euo pipefail
 APP_NAME="ClawBar"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
-APP="$DIST/$APP_NAME.app"
+BUILD_CHANNEL="${BUILD_CHANNEL:-development}"
+case "$BUILD_CHANNEL" in
+    development) DISPLAY_NAME="ClawBar Dev"; BUNDLE_ID="com.victorrodrigues.ClawBar.dev" ;;
+    release) DISPLAY_NAME="ClawBar"; BUNDLE_ID="com.victorrodrigues.ClawBar" ;;
+    *) echo "error: BUILD_CHANNEL must be development or release" >&2; exit 1 ;;
+esac
+APP="$DIST/$DISPLAY_NAME.app"
 
 VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null)}"
 [ -n "$VERSION" ] || { echo "error: no VERSION file at $ROOT/VERSION" >&2; exit 1; }
@@ -31,8 +38,29 @@ BUILD="${BUILD:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
 IDENTITY="${IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
     | awk -F'"' '/Developer ID Application/{print $2; exit}')}"
 SIGN="${SIGN:-1}"
+[[ "$SIGN" = "0" || "$SIGN" = "1" ]] || { echo "error: SIGN must be 0 or 1" >&2; exit 1; }
+[ "$BUILD_CHANNEL" != "release" ] || [ "$SIGN" = "1" ] || {
+    echo "error: release builds require signing" >&2; exit 1;
+}
+if [ "$BUILD_CHANNEL" = "release" ] && [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
+    echo "error: release builds require clean, committed source" >&2; exit 1
+fi
 
-echo "==> Building $APP_NAME $VERSION ($BUILD)"
+PIDS=""
+if PIDS="$(pgrep -x "$APP_NAME")"; then
+    :
+else
+    pgrep_status="$?"
+    [ "$pgrep_status" = "1" ] || { echo "error: cannot inspect running apps" >&2; exit 1; }
+fi
+for pid in $PIDS; do
+    running_command="$(ps -ww -p "$pid" -o command=)"
+    if [[ "$running_command" = "$APP/Contents/MacOS/$APP_NAME"* ]]; then
+        echo "error: quit $DISPLAY_NAME (pid $pid) before rebuilding" >&2; exit 1
+    fi
+done
+
+echo "==> Building $DISPLAY_NAME $VERSION ($BUILD) [$BUILD_CHANNEL]"
 # Apple silicon only, deliberately. A plain `swift build` is host-architecture only, so this
 # produces an arm64 binary that will not launch on an Intel Mac. That is the intended scope:
 # adding `--arch arm64 --arch x86_64` costs 0.4 MB and two seconds and would work, but there
@@ -50,7 +78,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 
 sed -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" \
+    -e "s/__APP_DISPLAY_NAME__/$DISPLAY_NAME/g" \
+    -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" \
+    -e "s/__BUILD_CHANNEL__/$BUILD_CHANNEL/g" \
     "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
+
+if [ "$BUILD_CHANNEL" = "development" ]; then
+    /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :SUEnableAutomaticChecks false' "$APP/Contents/Info.plist"
+fi
 
 # Info.plist already declares CFBundleIconFile; regenerate the .icns with
 # `swift Scripts/make-icon.swift && iconutil -c icns dist/AppIcon.iconset -o Resources/AppIcon.icns`

@@ -20,6 +20,9 @@ APP="$DIST/$APP_NAME.app"
 DMG="$DIST/$APP_NAME.dmg"
 
 [ -d "$APP" ] || { echo "error: $APP not found — run Scripts/build.sh first" >&2; exit 1; }
+[ "$(/usr/libexec/PlistBuddy -c 'Print :ClawBarBuildChannel' "$APP/Contents/Info.plist" 2>/dev/null)" = "release" ] || {
+    echo "error: build an explicit BUILD_CHANNEL=release bundle before notarising" >&2; exit 1;
+}
 [ -f "$ROOT/.env" ] || {
     echo "error: no .env in $ROOT" >&2
     echo "       cp $ROOT/.env.example $ROOT/.env   and fill it in" >&2

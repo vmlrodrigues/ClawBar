@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        TokenStore.prepareDevelopmentToken()
         installMainMenu()
 
         statusItem = StatusItemController(model: model)
@@ -44,6 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         scheduler = PollScheduler { [weak self] in await self?.model.refresh() }
         scheduler.worstPercent = { [weak self] in self?.model.worstPercent ?? 0 }
+        scheduler.retryAt = { [weak self] in self?.model.retryAt }
+        scheduler.canPoll = { [weak self] in
+            guard let self else { return false }
+            return self.model.hasToken && self.model.state != .needsAuth
+        }
         if ProcessInfo.processInfo.environment["CLAWBAR_DEBUG"] == "1" {
             scheduler.onPoll = { interval in
                 let stamp = DateFormatter()
@@ -62,7 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         scheduler.idleFor = { [weak self] in self?.activityMonitor?.idleFor ?? .infinity }
 
-        model.onChange = { [weak self] in self?.statusItem.update() }
+        model.onChange = { [weak self] in
+            self?.statusItem.update()
+            self?.scheduler.reschedule()
+        }
 
         // Preference changes must repaint the bar (mode/format) and can change the poll
         // cadence (idle behaviour). objectWillChange fires *before* the value updates,
@@ -261,7 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onCancel: { [weak self] in self?.closeOnboarding() }
         )
-        onboardingWindow = presentWindow(title: "Connect ClawBar",
+        onboardingWindow = presentWindow(title: "Connect \(CurrentBuild.displayName)",
                                          content: NSHostingController(rootView: view))
     }
 
@@ -275,12 +284,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             raise(existing)
             return
         }
-        let view = SettingsView(updater: updater, onReplaceToken: { [weak self] in
+        let view = SettingsView(model: model, updater: updater, onReplaceToken: { [weak self] in
             self?.settingsWindow?.close()
             self?.settingsWindow = nil
             self?.showOnboarding()
         })
-        settingsWindow = presentWindow(title: "ClawBar Settings",
+        settingsWindow = presentWindow(title: "\(CurrentBuild.displayName) Settings",
                                        content: NSHostingController(rootView: view))
     }
 

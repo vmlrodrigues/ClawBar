@@ -315,17 +315,17 @@ to the thing that fixes them.
 A missing header renders `—`, **never** `0`. Zero is a real and reassuring value; absence
 is not.
 
-**The 429 case is the sharp edge.** A 429 returns *no* rate-limit headers at all
-(verified). If plan exhaustion behaves like the model-gating 429s did, the app loses its
-data source at exactly the moment it matters most. So `limited` must retain the last good
-snapshot **including its reset timestamp**, and keep the countdown running from cached
-state. Never clear to zero, never clear to unknown. This is the one state worth writing a
-test for.
+**Rate-limited responses:** earlier probes returned no usage headers on 429; that is an
+observation, not a contract. Parse and validate any supplied windows. Otherwise retain
+the last good snapshot with an explicit warning. Honour Retry-After (seconds or HTTP
+date), and back off repeated failures from one minute to thirty minutes. Expired windows
+are labelled as ended; stale and expired readings do not produce projections.
 
 ### Model pinning — an accepted risk
 
-Only `claude-haiku-4-5-20251001` works with a Claude subscription token; every other model
-returns 429 (verified). The app is pinned to a single model it does not control, and if
+`claude-haiku-4-5-20251001` worked in the latest live check. Earlier attempts with other
+models returned 429, but that does not establish universal model restrictions. The app
+is pinned to a single model it does not control, and if
 that model is retired or gated the data source stops. Mitigation is detection, not
 avoidance: on a persistent 429 across *all* polls, surface "usage data unavailable"
 rather than a stale number wearing a fresh face. Keep the model ID in a constant so it is

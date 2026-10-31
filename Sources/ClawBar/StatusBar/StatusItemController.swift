@@ -32,10 +32,11 @@ final class StatusItemController {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
         func plain(_ text: String, _ health: Health, tooltip: String?) {
+            button.toolTip = tooltip
             let key = "plain|\(text)|\(health)"
             guard key != lastRendered else { return }
             lastRendered = key
-            button.image = nil
+            button.image = CurrentBuild.isDevelopment ? SymbolCache.image("wrench.fill", health: health) : nil
             button.attributedTitle = NSAttributedString(
                 string: text, attributes: [.font: font, .foregroundColor: health.nsColor])
             button.toolTip = tooltip
@@ -62,6 +63,12 @@ final class StatusItemController {
                                        now: Date())
             var suffix = ""
             var tooltip = "Updated \(shortDuration(Date().timeIntervalSince(snapshot.fetchedAt))) ago"
+            let expired = [snapshot.session, snapshot.weekly].compactMap { $0 }
+                .contains { $0.resetsAt <= Date() }
+            if expired || Date().timeIntervalSince(snapshot.fetchedAt) > 300 {
+                suffix = " *"
+                tooltip = expired ? "Window ended — awaiting a new reading" : "Usage reading is over five minutes old"
+            }
             if case .stale(let why) = model.state {
                 suffix = " *"
                 tooltip = "Stale (\(why)) — last read \(shortDuration(Date().timeIntervalSince(snapshot.fetchedAt))) ago"
@@ -73,6 +80,7 @@ final class StatusItemController {
 
             // Change-gated: never touch the status item when nothing visible differs.
             let key = "seg|" + barRenderKey(segments, suffix: suffix)
+            button.toolTip = tooltip
             guard key != lastRendered else { return }
             lastRendered = key
 

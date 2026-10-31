@@ -44,8 +44,14 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Connect ClawBar")
-                .font(.system(size: 15, weight: .semibold))
+            HStack(spacing: 12) {
+                ClawBarMark(size: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Connect \(CurrentBuild.displayName)").font(.system(size: 18, weight: .semibold))
+                    Text("Your Claude allowance, at a glance.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
 
             // Claude Desktop does not bundle the CLI, so someone who only uses Claude for
             // chat and Cowork hits this and has no idea why a menu bar app wants a
@@ -56,17 +62,16 @@ struct OnboardingView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.orange)
                     Text("""
-                         ClawBar needs it for one thing only: minting a token. There is no \
-                         other way to get one. You never have to use Claude Code \
+                         ClawBar uses Claude Code to create a setup token. You do not have to use Claude Code \
                          afterwards — a token lasts about a year.
                          """)
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let install = ClaudeCode.suggestedInstallCommand {
                         commandBox(install)
                     } else {
                         Text("Install Claude Code first — Homebrew and npm are the usual routes.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     Button("Check again") { claudeCodeInstalled = ClaudeCode.isInstalled }
                         .controlSize(.small)
@@ -76,11 +81,11 @@ struct OnboardingView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("In a terminal, run:")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
                 commandBox(command)
 
                 Text("Then paste the token it prints below. It is stored in your Keychain and sent only to api.anthropic.com.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .opacity(claudeCodeInstalled ? 1 : 0.45)
@@ -93,18 +98,18 @@ struct OnboardingView: View {
 
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11)).foregroundStyle(.orange)
+                    .font(.system(size: 12)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text("A setup token lasts about a year. ClawBar checks usage with one tiny request; it never reads your conversations.")
-                .font(.system(size: 10)).foregroundStyle(.secondary)
+                .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
                 if checking {
                     ProgressView().controlSize(.small).scaleEffect(0.7)
-                    Text("Checking…").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Checking…").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Cancel") { onCancel() }
@@ -113,8 +118,8 @@ struct OnboardingView: View {
                     .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || checking)
             }
         }
-        .padding(20)
-        .frame(width: 420)
+        .padding(28)
+        .frame(width: 470)
     }
 
     private func store() {

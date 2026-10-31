@@ -64,12 +64,12 @@ func formatWindow(_ window: UsageWindow?, format: BarFormat, now: Date) -> Strin
 /// duration-shaped token reads as a countdown. A glyph cannot be.
 func barSegments(_ snapshot: Snapshot, mode: BarMode, format: BarFormat, now: Date) -> [BarSegment] {
     func session(_ f: BarFormat) -> BarSegment {
-        BarSegment(symbol: "clock",
+        BarSegment(symbol: CurrentBuild.symbol("clock"),
                    text: formatWindow(snapshot.session, format: f, now: now),
                    health: Health.of(snapshot.session?.percent ?? 0))
     }
     func weekly(_ f: BarFormat) -> BarSegment {
-        BarSegment(symbol: "calendar",
+        BarSegment(symbol: CurrentBuild.symbol("calendar"),
                    text: formatWindow(snapshot.weekly, format: f, now: now),
                    health: Health.of(snapshot.weekly?.percent ?? 0))
     }
