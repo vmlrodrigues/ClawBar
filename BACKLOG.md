@@ -65,14 +65,6 @@ of follow-up questions.
 alias, no background art or fixed icon positions. `create-dmg` would do it, at the cost of
 a Homebrew formula that anyone building from source would then also need.
 
-**A real screenshot for the README.** Both README images are rendered offscreen from the
-app's own code — `--render-menubar` for the status item, `--render-windows` for the popover
-rows — which keeps them honest and regenerable, but neither is a photograph of the app on a
-desktop. The two things still unshown are the popover's segmented controls and its footer,
-because `ImageRenderer` will not draw AppKit-backed Pickers: `--render-popover` emits yellow
-placeholder blocks where they should be. That is the renderer, not the app. A genuine
-capture needs Screen Recording permission, which no build machine has.
-
 **Verify the first run on a machine without Claude Code.** The Desktop-only onboarding was
 checked by rendering it offscreen with `CLAWBAR_FAKE_NO_CLAUDE=1`, not by living through
 it on a clean machine.

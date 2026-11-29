@@ -20,16 +20,16 @@ warnings before you run out.
             the same session item in orange at 82% and red at 96%.">
 </picture>
 
-No dock icon. Around 15 MB and 0% CPU between checks. Signed with a Developer ID and
-notarised by Apple, so Gatekeeper stays quiet.
+ClawBar lives in the menu bar. The download is Developer ID signed and notarised by Apple.
 
 ---
 
 ## What it shows
 
 **In the menu bar**, always visible: a glyph for which window you are looking at — a clock
-for the session, a calendar for the week — the percentage used, and how long until it
-resets.
+for the session, a calendar for the week. Choose **Session**, **Weekly**, or **Both**
+in the popover or under **Settings → Menu Bar**. Single-window modes can show a countdown.
+**Both** shows the two percentages.
 
 **Two global shortcuts**, both set in Settings and both working from any app, with no
 Accessibility permission needed:
@@ -50,10 +50,12 @@ a colour that fires when nothing needs doing is a colour you stop reading.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/windows-dark.png">
   <img src="docs/windows-light.png" width="460"
-       alt="The popover's two rows. Current session at 7%, resetting in 28 minutes. All
-            models at 45%, with a paler orange extension of the bar reaching 90% and a
-            caret labelled 'projected 90%' beneath it, resetting in 4 days 16 hours.">
+       alt="ClawBar 0.5.10 popover. The current session shows 7% used. All models shows
+            45% used and a weekly projection of 90%. Below are the menu bar mode picker,
+            refresh status, Settings, and quit controls.">
 </picture>
+
+_ClawBar 0.5.10 with sample readings._
 
 - Percentage used, a progress bar, and when the window resets — named by day, so
   `resets Thu 5:00 am · in 4d 8h` rather than an ambiguous bare time. Times and dates use
@@ -63,7 +65,8 @@ a colour that fires when nothing needs doing is a colour you stop reading.
   heading, with the figure on a caret beneath it. If you are heading past 100%, chevrons
   appear beyond the bar's right edge — `›`, `››`, `›››` — because a clamped bar cannot
   tell you whether you will scrape past the limit or blow through it twice over.
-- **Usage credits**, if you have them and have used any.
+- **Usage credits**, if you have them and have used any. Redeemable limit reset offers
+  and expiry dates are available in [Claude Usage](https://claude.ai/settings/usage).
 - How fresh the reading is, which turns amber past five minutes.
 
 Notifications fire at **80%** and **95%** per window, once per crossing.
@@ -145,15 +148,14 @@ appears to anchor a 5-hour session window. So ClawBar checks on evidence that yo
 stop, it falls back to a five-minute heartbeat — because usage from claude.ai and the desktop
 app is invisible to it, and a frozen number is worse than a slightly early window.
 
-If you would rather it never started a session window on your behalf, turn the heartbeat off:
+To turn off the idle heartbeat:
 
 ```sh
 defaults write com.victorrodrigues.ClawBar idleBehaviour off
 ```
 
-The display then only refreshes when you open the popover. It is a `defaults` key rather than
-a checkbox because deciding it needs the two paragraphs above, and most people should not
-have to read them.
+This disables the idle heartbeat. ClawBar still checks when you open the popover,
+while Claude Code is active or recently active, and when a reading is at least 80%.
 
 ## Privacy
 
@@ -187,10 +189,12 @@ build number is the git commit count, derived automatically. Sparkle compares th
 number, so it must always increase — deriving it removes any chance of a duplicate, which
 would silently break updates for anyone already on that build.
 
-Releasing additionally needs an App Store Connect API key — copy `.env.example` to `.env`
-— then:
+A release needs a clean, pushed source commit and an App Store Connect API key. Copy
+`.env.example` to `.env` and follow [the release workflow](DESIGN.md#11-sparkle),
+then build the release bundle explicitly:
 
 ```sh
+BUILD_CHANNEL=release ./Scripts/build.sh
 ./Scripts/notarize.sh         # notarise app + DMG, staple both
 ./Scripts/appcast.sh          # sign for Sparkle, update appcast.xml
 ```
