@@ -85,6 +85,16 @@ final class Preferences: ObservableObject {
     @Published var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: Keys.notificationsEnabled) }
     }
+    @Published var weeklyForecastAlerts: Bool {
+        didSet { defaults.set(weeklyForecastAlerts, forKey: Keys.weeklyForecastAlerts) }
+    }
+    @Published var showsWeeklyForecastRange: Bool {
+        didSet { defaults.set(showsWeeklyForecastRange, forKey: Keys.showsWeeklyForecastRange) }
+    }
+    var showsLimitResetOffers: Bool {
+        get { defaults.bool(forKey: Keys.showsLimitResetOffers) }
+        set { defaults.set(newValue, forKey: Keys.showsLimitResetOffers) }
+    }
     @Published var writeUsageLog: Bool {
         didSet { defaults.set(writeUsageLog, forKey: Keys.writeUsageLog) }
     }
@@ -123,6 +133,9 @@ final class Preferences: ObservableObject {
         static let barFormat = "barFormat"
         static let idleBehaviour = "idleBehaviour"
         static let notificationsEnabled = "notificationsEnabled"
+        static let weeklyForecastAlerts = "weeklyForecastAlerts"
+        static let showsWeeklyForecastRange = "showsWeeklyForecastRange"
+        static let showsLimitResetOffers = "showsLimitResetOffers"
         static let writeUsageLog = "writeUsageLog"
         static let hotKeyEnabled = "hotKeyEnabled"
         static let hotKeyCode = "hotKeyCode"
@@ -150,6 +163,8 @@ final class Preferences: ObservableObject {
         barFormat = BarFormat(rawValue: defaults.string(forKey: Keys.barFormat) ?? "") ?? .percentTime
         idleBehaviour = IdleBehaviour(rawValue: defaults.string(forKey: Keys.idleBehaviour) ?? "") ?? .fifteen
         notificationsEnabled = defaults.bool(forKey: Keys.notificationsEnabled)
+        weeklyForecastAlerts = defaults.bool(forKey: Keys.weeklyForecastAlerts)
+        showsWeeklyForecastRange = defaults.bool(forKey: Keys.showsWeeklyForecastRange)
         writeUsageLog = defaults.bool(forKey: Keys.writeUsageLog)
         hotKeyEnabled = defaults.bool(forKey: Keys.hotKeyEnabled)
         hotKeyCode = defaults.integer(forKey: Keys.hotKeyCode)

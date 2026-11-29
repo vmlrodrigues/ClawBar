@@ -6,6 +6,10 @@ struct WindowRow: View {
     let subtitle: String
     let window: UsageWindow?
     var projection: Projection?
+    var showsRange = false
+    @State private var showsForecastDetails = false
+
+    private var forecastRange: ClosedRange<Int>? { showsRange ? projection?.range : nil }
 
     /// Enough for "projected 100%" at 9pt. A fixed box means the caret can be positioned
     /// exactly without measuring text.
@@ -67,71 +71,77 @@ struct WindowRow: View {
                           """)
             }
 
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.secondary.opacity(0.18))
-                    // Where the bar is heading, drawn under the solid fill so the two read
-                    // as one continuous quantity rather than two separate marks.
-                    if let projection {
-                        // Coloured by the *outlook*, not by current health. The solid fill
-                        // says where you are; this says where you are going, and those can
-                        // disagree — 45% now heading to 90% is a fine present and a bad
-                        // future. Inheriting the current colour hid exactly that case.
-                        let colour = projectionColour(projection.outlook)
-                        let reach = geo.size.width * min(1, Double(projection.projectedPercent) / 100)
-                        Capsule().fill(colour.opacity(0.30)).frame(width: reach)
-                        // A solid cap marking where the projection lands — but only while
-                        // it lands somewhere on the bar. Past 100% `reach` is clamped to
-                        // the full width, so the cap would sit on the right edge claiming
-                        // the projection ends there when it does not. That is the caret's
-                        // old bug wearing a different shape, and the caret was dropped for
-                        // it; the chevrons already say "past the end", and they say it
-                        // without pointing at a number that is not the answer.
-                        if projection.projectedPercent <= 100 {
-                            Capsule()
-                                .fill(colour.opacity(0.9))
-                                .frame(width: 2)
-                                .offset(x: max(0, reach - 2))
-                        }
-                    }
-                    if let window {
-                        Capsule()
-                            .fill(Health.of(window.percent).swiftUIColor)
-                            .frame(width: window.utilization > 0 ? max(3, geo.size.width * min(1, window.utilization)) : 0)
-                    }
-                }
-                // Chevrons as an *overlay*, not a sibling in the ZStack.
-                //
-                // Inside the stack they sized it: 13pt bold glyphs made the ZStack 16pt
-                // tall, and the Capsules — which carry no height of their own — grew to
-                // fill it. `.frame(height: 5)` binds the GeometryReader, not the content,
-                // so the bar silently swelled to 16pt whenever a projection went past 100%
-                // and pressed down into the label beneath it. An overlay is measured
-                // against its parent and cannot resize it, so the glyphs overhang the
-                // bar's band without moving anything.
-                //
-                // Past 100% the fill saturates and stops carrying information — 105% and
-                // 200% drew an identical bar. These sit *outside* the right edge, in the
-                // popover's padding, which reads as "off the end of the scale" and costs
-                // the bar no width. Rescaling instead would make a full bar mean different
-                // things at different times.
-                .overlay(alignment: .leading) {
-                    if let projection, projection.projectedPercent > 100 {
-                        let over = projection.projectedPercent - 100
-                        let count = over >= 75 ? 3 : (over >= 25 ? 2 : 1)
-                        HStack(spacing: -2) {
-                            ForEach(0..<count, id: \.self) { _ in
-                                Text("›").font(.system(size: 13, weight: .bold))
+            if window != nil {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.18))
+                        // Where the bar is heading, drawn under the solid fill so the two read
+                        // as one continuous quantity rather than two separate marks.
+                        if let projection {
+                            // Coloured by the *outlook*, not by current health. The solid fill
+                            // says where you are; this says where you are going, and those can
+                            // disagree — 45% now heading to 90% is a fine present and a bad
+                            // future. Inheriting the current colour hid exactly that case.
+                            let colour = projectionColour(projection.outlook)
+                            let reach = position(projection.projectedPercent, in: geo.size.width)
+                            let start = forecastRange.map { position($0.lowerBound, in: geo.size.width) } ?? 0
+                            let end = forecastRange.map { position($0.upperBound, in: geo.size.width) } ?? reach
+                            Capsule().fill(colour.opacity(0.30)).frame(width: max(0, end - start))
+                                .offset(x: start)
+                            // A solid cap marking where the projection lands — but only while
+                            // it lands somewhere on the bar. Past 100% `reach` is clamped to
+                            // the full width, so the cap would sit on the right edge claiming
+                            // the projection ends there when it does not. That is the caret's
+                            // old bug wearing a different shape, and the caret was dropped for
+                            // it; the chevrons already say "past the end", and they say it
+                            // without pointing at a number that is not the answer.
+                            if projection.projectedPercent <= 100 {
+                                Capsule()
+                                    .fill(colour.opacity(0.9))
+                                    .frame(width: 2)
+                                    .offset(x: max(0, reach - 2))
                             }
                         }
-                        .foregroundStyle(projectionColour(projection.outlook))
-                        .fixedSize()
-                        .offset(x: geo.size.width + 3)
+                        if let window {
+                            Capsule()
+                                .fill(Health.of(window.percent).swiftUIColor)
+                                .frame(width: window.utilization > 0 ? max(3, geo.size.width * min(1, window.utilization)) : 0)
+                        }
+                    }
+                    // Chevrons as an *overlay*, not a sibling in the ZStack.
+                    //
+                    // Inside the stack they sized it: 13pt bold glyphs made the ZStack 16pt
+                    // tall, and the Capsules — which carry no height of their own — grew to
+                    // fill it. `.frame(height: 5)` binds the GeometryReader, not the content,
+                    // so the bar silently swelled to 16pt whenever a projection went past 100%
+                    // and pressed down into the label beneath it. An overlay is measured
+                    // against its parent and cannot resize it, so the glyphs overhang the
+                    // bar's band without moving anything.
+                    //
+                    // Past 100% the fill saturates and stops carrying information — 105% and
+                    // 200% drew an identical bar. These sit *outside* the right edge, in the
+                    // popover's padding, which reads as "off the end of the scale" and costs
+                    // the bar no width. Rescaling instead would make a full bar mean different
+                    // things at different times.
+                    .overlay(alignment: .leading) {
+                        if let projection, let over = overflow(for: projection) {
+                            let count = over >= 75 ? 3 : (over >= 25 ? 2 : 1)
+                            HStack(spacing: -2) {
+                                ForEach(0..<count, id: \.self) { _ in
+                                    Text("›").font(.system(size: 13, weight: .bold))
+                                }
+                            }
+                            .foregroundStyle(projectionColour(projection.outlook))
+                            .accessibilityHidden(true)
+                            .fixedSize()
+                            .offset(x: geo.size.width + 3)
+                        }
                     }
                 }
+                .frame(height: Self.barHeight)
+                .padding(.trailing, Self.chevronGutter)
+                .accessibilityHidden(true)
             }
-            .frame(height: Self.barHeight)
-            .padding(.trailing, Self.chevronGutter)
 
             // A caret sitting directly under the projected point, so the number is
             // anchored to the place it refers to instead of floating at the margin.
@@ -139,7 +149,9 @@ struct WindowRow: View {
             // 100% while the label says 200%. A pointer that cannot reach its target
             // should not pretend to — the chevrons carry the meaning instead, and the
             // label right-aligns beneath them.
-            if let projection, projection.projectedPercent > 100 {
+            if let projection, let range = forecastRange {
+                forecastSummary(projection, range: range)
+            } else if let projection, projection.projectedPercent > 100 {
                 Text("projected \(projection.projectedPercent)%")
                     .font(.system(size: 10, weight: .medium))
                     .monospacedDigit()
@@ -163,6 +175,7 @@ struct WindowRow: View {
                     ZStack(alignment: .topLeading) {
                         Text("▲")
                             .font(.system(size: 7))
+                            .accessibilityHidden(true)
                             .offset(x: max(0, x - 3))
                         Text("projected \(projection.projectedPercent)%")
                             .font(.system(size: 10, weight: .medium))
@@ -181,17 +194,67 @@ struct WindowRow: View {
                 .padding(.trailing, Self.chevronGutter)
             }
 
+            if projection?.usesPriorWeek == true {
+                Text("Based on recent history")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+
             Text(subtitle)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
         }
     }
 
+    private func position(_ percent: Int, in width: CGFloat) -> CGFloat {
+        width * min(1, max(0, Double(percent) / 100))
+    }
+
+    private func overflow(for projection: Projection) -> Int? {
+        let endpoint = forecastRange?.upperBound ?? projection.projectedPercent
+        return endpoint > 100 ? endpoint - 100 : nil
+    }
+
+    private func forecastSummary(_ projection: Projection, range: ClosedRange<Int>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Projected \(projection.projectedPercent)%")
+                    .fontWeight(.medium)
+                    .foregroundStyle(projectionColour(projection.outlook))
+                Spacer(minLength: 4)
+                Text("Range \(range.lowerBound)–\(range.upperBound)%")
+                    .foregroundStyle(.secondary)
+                Button {
+                    showsForecastDetails.toggle()
+                } label: {
+                    Image(systemName: showsForecastDetails ? "info.circle.fill" : "info.circle")
+                        .frame(minWidth: 20, minHeight: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showsForecastDetails ? "Hide forecast explanation" : "Show forecast explanation")
+                .help("About this forecast")
+            }
+            .font(.system(size: 11))
+            .monospacedDigit()
+            if showsForecastDetails {
+                Text(projectionDetail(projection))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     /// The date the limit arrives is the actionable fact, but it does not fit the slot —
     /// so it lives in the tooltip alongside the rate the projection was built from.
     private func projectionDetail(_ p: Projection) -> String {
-        var lines = [String(format: "Projected from %.1f points/day since the counter last reset.",
-                            p.ratePerDay)]
+        var lines = [String(format: p.usesPriorWeek
+                            ? "Estimated pace of %.1f points/day using recent weekly history."
+                            : "Projected from %.1f points/day since the counter last reset.", p.ratePerDay)]
+        if p.range != nil {
+            lines.append("The range allows for changes in pace and measurement precision.")
+        }
         if let at = p.limitReachedAt {
             let f = DateFormatter()
             // The template supplies the connector too — "at" in English, "à" in French, none
@@ -220,10 +283,13 @@ struct WindowRow: View {
 
 struct PopoverView: View {
     @ObservedObject var model: AppModel
+    let resetConnection: LimitResetConnection
     @ObservedObject var prefs = Preferences.shared
 
     var openSettings: () -> Void
     var openOnboarding: () -> Void
+    var showsRangeOverride: Bool?
+    var expandsResetOffersInPreview = false
 
     /// Ticks the countdown labels without doing any network work.
     @State private var now = Date()
@@ -232,7 +298,7 @@ struct PopoverView: View {
     /// Both halves earn their place: the named time answers "when can I plan for", the
     /// countdown answers "how long must I wait". Neither substitutes for the other.
     private func resetLine(_ window: UsageWindow?) -> String {
-        guard let window else { return "no data" }
+        guard let window else { return "Unavailable in the latest reading" }
         guard window.resetsAt > now else { return "Window ended · awaiting a new reading" }
         return "Resets \(resetDescription(window.resetsAt, relativeTo: now))"
              + " · in \(shortDuration(window.resetsAt.timeIntervalSince(now)))"
@@ -242,7 +308,7 @@ struct PopoverView: View {
     /// claude.ai or the desktop app is invisible until the next refresh.
     private var isStale: Bool {
         guard let fetched = model.snapshot?.fetchedAt else { return false }
-        return now.timeIntervalSince(fetched) > 5 * 60 || windowEnded
+        return now.timeIntervalSince(fetched) > ProjectionHistory.freshnessInterval || windowEnded
     }
 
     private var windowEnded: Bool {
@@ -255,15 +321,23 @@ struct PopoverView: View {
             header
             Divider()
             VStack(alignment: .leading, spacing: 14) {
-            if case .noToken = model.state {
-                setupPrompt
-            } else {
-                banners
-                windows
-                Divider()
-                controls
+                if model.state == .noToken {
+                    setupPrompt
+                } else {
+                    banners
+                    if model.snapshot != nil {
+                        windows
+                    } else if model.state == .loading {
+                        Text("Checking Claude usage…")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
             }
-            }.padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            Divider()
+            LimitResetRow(connection: resetConnection, now: now, openSettings: openSettings,
+                          startsExpanded: expandsResetOffersInPreview)
             // Always reachable. Previously this sat inside the `else`, which left
             // Settings — and therefore the keyboard shortcut — completely unreachable
             // until a token had been entered.
@@ -283,48 +357,25 @@ struct PopoverView: View {
             }
             Spacer()
             Button { Task { await model.refresh() } } label: {
-                if model.isRefreshing { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.clockwise") }
+                Group {
+                    if model.isRefreshing { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Refresh usage")
+            .accessibilityValue(model.isRefreshing ? "Refreshing" : "")
             .disabled(model.isRefreshing || !model.hasToken || (model.retryAt.map { $0 > now } ?? false))
             .help("Refresh usage")
         }
         .padding(14)
     }
 
-    /// Both global shortcuts on one line, composed from whichever are actually bound.
-    ///
-    /// Discoverability is the whole point: a global shortcut is invisible until you open
-    /// Settings and go looking for it, and the cycling one in particular does something you
-    /// would never guess the bar could do.
-    ///
-    /// Four states, not two. Either shortcut can be switched off *or* cleared to no
-    /// binding, so this returns nil when neither is live rather than rendering a stray
-    /// separator or a sentence about a key combination that does not exist.
-    ///
-    /// "from anywhere" survives only in the single-shortcut case. It is the point of a
-    /// global shortcut and worth the words when there is room; with both bound, the
-    /// parallel construction carries it and the line is long enough already.
-    private var shortcutHint: String? {
-        func bound(_ enabled: Bool, _ code: Int, _ modifiers: Int) -> String? {
-            guard enabled, modifiers != 0 else { return nil }
-            return HotKeyFormatting.display(keyCode: code, carbonModifiers: modifiers)
-        }
-        let cycle = bound(prefs.hotKeyEnabled, prefs.hotKeyCode, prefs.hotKeyModifiers)
-        let open = bound(prefs.popoverHotKeyEnabled, prefs.popoverHotKeyCode, prefs.popoverHotKeyModifiers)
-
-        switch (cycle, open) {
-        case let (c?, o?): return "\(c) cycles these · \(o) opens this"
-        case let (c?, nil): return "\(c) cycles these from anywhere"
-        case let (nil, o?): return "\(o) opens this from anywhere"
-        case (nil, nil): return nil
-        }
-    }
-
     private var setupPrompt: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("ClawBar needs a token before it can show anything.")
+            Text("Connect Claude to see your usage and reset times.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -341,11 +392,13 @@ struct PopoverView: View {
             banner("Access rejected. Reconnect your Claude token.", "exclamationmark.triangle.fill", .orange)
             Button("Reconnect…", action: openOnboarding).controlSize(.small)
         case .limited:
-            banner("Rate limited. Showing the last known reading.", "hand.raised.fill", .orange)
+            banner("Claude is limiting refreshes. Showing the last reading.", "hand.raised.fill", .orange)
         case .stale(let why):
-            banner("Showing the last reading. \(why)", "wifi.exclamationmark", .orange)
+            banner("Couldn’t refresh Claude usage. Showing the last reading.", "wifi.exclamationmark", .orange)
+                .help(why)
         case .failed(let why):
-            banner(why, "xmark.octagon.fill", .red)
+            banner("Couldn’t load Claude usage.", "xmark.octagon.fill", .red)
+                .help(why)
         default:
             if isStale {
                 banner(windowEnded ? "A usage window ended. Refresh for current usage."
@@ -377,7 +430,8 @@ struct PopoverView: View {
             WindowRow(title: "All models",
                       subtitle: resetLine(model.snapshot?.weekly),
                       window: model.snapshot?.weekly,
-                      projection: model.weeklyProjection)
+                      projection: model.weeklyProjection,
+                      showsRange: showsRangeOverride ?? prefs.showsWeeklyForecastRange)
 
             // Only meaningful once credits are actually being consumed; the official
             // panel shows no meter at zero either.
@@ -386,28 +440,6 @@ struct PopoverView: View {
                 WindowRow(title: "Usage credits",
                           subtitle: resetLine(overage),
                           window: overage)
-            }
-        }
-    }
-
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text("Show in bar").font(.system(size: 11)).foregroundStyle(.secondary)
-                Picker("", selection: $prefs.barMode) {
-                    ForEach(BarMode.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-            }
-            if let shortcutHint {
-                // Wraps rather than truncates. On one line for every realistic binding —
-                // the worst case the recorder permits, four modifiers and the longest key
-                // name on both shortcuts, measures 260pt against 264pt available. Four
-                // points is not margin worth trusting, and a hint that clips is worse than
-                // one that takes a second line.
-                Text(shortcutHint)
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -432,12 +464,18 @@ struct PopoverView: View {
 
             Button { openSettings() } label: {
                 Image(systemName: "gearshape")
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).help("Settings")
+            .buttonStyle(.plain).accessibilityLabel("Settings").help("Settings")
 
-            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                .buttonStyle(.plain).help("Quit ClawBar")
+            Button { NSApp.terminate(nil) } label: {
+                Image(systemName: "power")
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("Quit ClawBar").help("Quit ClawBar")
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.horizontal, 14).padding(.vertical, 8)
     }
 }

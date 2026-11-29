@@ -10,10 +10,8 @@
 # than anything a user would recognise; this project once produced eight versions of
 # which two were ever published.
 #
-# BUILD is the git commit count: monotonic, reproducible from any checkout, and nothing
-# to maintain by hand. Sparkle compares this — not the version string — to decide whether
-# an update exists, and a hand-kept counter is exactly the sort of thing that gets
-# duplicated or skipped.
+# BUILD is the git commit count. Sparkle compares it to decide whether an update
+# exists. The signed bundle also records the exact source revision for publication.
 #
 # Notarisation is a separate step — see Scripts/notarize.sh.
 
@@ -32,7 +30,8 @@ APP="$DIST/$DISPLAY_NAME.app"
 
 VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null)}"
 [ -n "$VERSION" ] || { echo "error: no VERSION file at $ROOT/VERSION" >&2; exit 1; }
-BUILD="${BUILD:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
+SOURCE_REVISION="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
+BUILD="${BUILD:-$(git -C "$ROOT" rev-list --count "$SOURCE_REVISION" 2>/dev/null || echo 1)}"
 
 # Auto-detected rather than hardcoded, so a fork signs with its own identity.
 IDENTITY="${IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
@@ -42,8 +41,10 @@ SIGN="${SIGN:-1}"
 [ "$BUILD_CHANNEL" != "release" ] || [ "$SIGN" = "1" ] || {
     echo "error: release builds require signing" >&2; exit 1;
 }
-if [ "$BUILD_CHANNEL" = "release" ] && [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
-    echo "error: release builds require clean, committed source" >&2; exit 1
+if [ "$BUILD_CHANNEL" = "release" ]; then
+    if [ "$SOURCE_REVISION" = "unknown" ] || [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
+        echo "error: release builds require clean, committed source" >&2; exit 1
+    fi
 fi
 
 PIDS=""
@@ -69,6 +70,12 @@ echo "==> Building $DISPLAY_NAME $VERSION ($BUILD) [$BUILD_CHANNEL]"
 # Do not "fix" this without asking — it is a decision, not an oversight.
 swift build -c release --package-path "$ROOT"
 
+if [ "$BUILD_CHANNEL" = "release" ] &&
+   { [ "$SOURCE_REVISION" != "$(git -C "$ROOT" rev-parse HEAD)" ] ||
+     [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; }; then
+    echo "error: source changed while building the release. Rebuild from a clean commit." >&2; exit 1
+fi
+
 BIN="$ROOT/.build/release/$APP_NAME"
 [ -x "$BIN" ] || { echo "error: no binary at $BIN" >&2; exit 1; }
 
@@ -80,7 +87,7 @@ cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 sed -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" \
     -e "s/__APP_DISPLAY_NAME__/$DISPLAY_NAME/g" \
     -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" \
-    -e "s/__BUILD_CHANNEL__/$BUILD_CHANNEL/g" \
+    -e "s/__BUILD_CHANNEL__/$BUILD_CHANNEL/g" -e "s/__SOURCE_REVISION__/$SOURCE_REVISION/g" \
     "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
 
 if [ "$BUILD_CHANNEL" = "development" ]; then

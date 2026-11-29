@@ -11,8 +11,7 @@ struct BarSegment {
 ///
 /// Attachments draw their image as-is, so template tinting does not apply and the colour
 /// has to be baked in. That makes each render an allocation, and the bar re-renders every
-/// time the countdown ticks — so they are cached. There are only ever six combinations
-/// (two glyphs × three severities).
+/// time the countdown ticks — so they are cached.
 ///
 /// The cache must be dropped when the system appearance changes, because `labelColor`
 /// resolves at draw time: without this the glyph would keep its old light-mode colour
@@ -64,15 +63,18 @@ func formatWindow(_ window: UsageWindow?, format: BarFormat, now: Date) -> Strin
 /// duration-shaped token reads as a countdown. A glyph cannot be.
 func barSegments(_ snapshot: Snapshot, mode: BarMode, format: BarFormat, now: Date) -> [BarSegment] {
     func session(_ f: BarFormat) -> BarSegment {
-        BarSegment(symbol: CurrentBuild.symbol("clock"),
+        BarSegment(symbol: "clock",
                    text: formatWindow(snapshot.session, format: f, now: now),
                    health: Health.of(snapshot.session?.percent ?? 0))
     }
     func weekly(_ f: BarFormat) -> BarSegment {
-        BarSegment(symbol: CurrentBuild.symbol("calendar"),
+        BarSegment(symbol: "calendar",
                    text: formatWindow(snapshot.weekly, format: f, now: now),
                    health: Health.of(snapshot.weekly?.percent ?? 0))
     }
+    // Keep the user's preference for when both windows are available again.
+    if snapshot.session == nil, snapshot.weekly != nil { return [weekly(format)] }
+    if snapshot.weekly == nil, snapshot.session != nil { return [session(format)] }
     switch mode {
     case .session: return [session(format)]
     case .weekly:  return [weekly(format)]
@@ -82,20 +84,30 @@ func barSegments(_ snapshot: Snapshot, mode: BarMode, format: BarFormat, now: Da
 }
 
 @MainActor
-func attributedBar(_ segments: [BarSegment], suffix: String) -> NSAttributedString {
+func attributedBar(_ segments: [BarSegment], suffix: String,
+                   channel: BuildChannel = CurrentBuild.channel) -> NSAttributedString {
     let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
     let out = NSMutableAttributedString()
+
+    func appendSymbol(_ name: String, health: Health) -> Bool {
+        guard let image = SymbolCache.image(name, health: health) else { return false }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -2, width: image.size.width, height: image.size.height)
+        out.append(NSAttributedString(attachment: attachment))
+        return true
+    }
+
+    // The badge marks the whole app. Session and weekly keep their own glyphs and colours.
+    if let badge = channel.menuBarBadgeSymbol, appendSymbol(badge, health: .normal) {
+        out.append(NSAttributedString(string: "  ", attributes: [.font: font]))
+    }
 
     for (index, segment) in segments.enumerated() {
         if index > 0 {
             out.append(NSAttributedString(string: "  ", attributes: [.font: font]))
         }
-        if let image = SymbolCache.image(segment.symbol, health: segment.health) {
-            let attachment = NSTextAttachment()
-            attachment.image = image
-            attachment.bounds = CGRect(x: 0, y: -2, width: image.size.width, height: image.size.height)
-            out.append(NSAttributedString(attachment: attachment))
-        }
+        _ = appendSymbol(segment.symbol, health: segment.health)
         out.append(NSAttributedString(
             string: " " + segment.text,
             attributes: [.font: font, .foregroundColor: segment.health.nsColor]

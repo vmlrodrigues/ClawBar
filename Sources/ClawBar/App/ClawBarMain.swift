@@ -91,35 +91,39 @@ enum ClawBarMain {
             exit(0)
         }
 
-        // `--render-settings` draws the Settings window. Its Pickers come out as yellow
-        // placeholder blocks — ImageRenderer will not draw AppKit-backed controls — so this
-        // is not a screenshot. It is still the only way to see layout and ordering without
-        // Screen Recording permission, and not having it is how a new row ended up above an
-        // existing one that had been there for ten releases.
-        //
-        // Expect a false "another app already owns that combination" under the shortcuts:
-        // AppDelegate never runs here, so nothing is registered and `isRegistered` is false
-        // for every action. An artefact of the harness, not a conflict.
+        // Host the real Settings view offscreen so AppKit controls render.
         if let i = CommandLine.arguments.firstIndex(of: "--render-settings") {
-            let path = i + 1 < CommandLine.arguments.count
-                ? CommandLine.arguments[i + 1] : "/tmp/clawbar-settings.png"
-            let dark = CommandLine.arguments.contains("--dark")
+            let args = CommandLine.arguments
+            let path = i + 1 < args.count ? args[i + 1] : "/tmp/clawbar-settings.png"
             MainActor.assumeIsolated {
-                let renderer = ImageRenderer(
-                    content: SettingsView(model: AppModel(), updater: UpdaterController(),
-                        initialPane: CommandLine.arguments.contains("--menu-bar") ? .menuBar : .general,
-                        onReplaceToken: {})
-                        .environment(\.colorScheme, dark ? .dark : .light)
-                        .background(dark ? Color.black : Color.white)
-                )
-                renderer.scale = 2
-                if let image = renderer.nsImage,
-                   let tiff = image.tiffRepresentation,
-                   let rep = NSBitmapImageRep(data: tiff),
-                   let png = rep.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: path))
-                    print("wrote \(path)")
-                } else { print("render failed") }
+                let pane: SettingsView.Pane
+                if args.contains("--menu-bar") { pane = .menuBar }
+                else if args.contains("--alerts") { pane = .alerts }
+                else if args.contains("--privacy") { pane = .privacy }
+                else if args.contains("--about") { pane = .about }
+                else { pane = .general }
+                NSApplication.shared.setActivationPolicy(.prohibited)
+                let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.preferredSize),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: args.contains("--dark") ? .darkAqua : .aqua)
+                let body = SettingsView(model: .preview(snapshot: nil, state: .ok),
+                                        resetConnection: LimitResetConnection(), updater: UpdaterController(),
+                                        initialPane: pane, rendersPreview: true, onReplaceToken: {})
+                    .background(Color(nsColor: .windowBackgroundColor))
+                let host = NSHostingView(rootView: body)
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                    print("render failed")
+                    exit(1)
+                }
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]),
+                      (try? png.write(to: URL(fileURLWithPath: path))) != nil else {
+                    print("render failed")
+                    exit(1)
+                }
+                print("wrote \(path)")
             }
             exit(0)
         }
@@ -527,11 +531,37 @@ enum ClawBarMain {
                 ? CommandLine.arguments[i + 1] : "/tmp/clawbar-popover.png"
             let done = Finished()
             Task { @MainActor in
-                let model = AppModel()
-                await model.refresh()
+                let args = CommandLine.arguments
+                let model: AppModel
+                if args.contains("--sample-error") {
+                    model = .preview(snapshot: nil, state: .failed("Usage unavailable — missing or invalid usage headers."))
+                } else if args.contains("--sample-rollover") || args.contains("--sample-standard") {
+                    let now = Date()
+                    let reset = now.addingTimeInterval(6.8 * 86400)
+                    let weekly = UsageWindow(utilization: 0.14, resetsAt: reset, status: "allowed")
+                    let session = args.contains("--sample-standard")
+                        ? UsageWindow(utilization: 0.22, resetsAt: now.addingTimeInterval(31 * 60), status: "allowed")
+                        : nil
+                    model = .preview(snapshot: Snapshot(session: session, weekly: weekly, overage: nil,
+                                      representative: "", fallbackPercentage: nil, fetchedAt: now),
+                                    state: .ok,
+                                    weeklyProjection: Projection(ratePerDay: 11, projectedPercent: 89,
+                                        daysRemaining: 6.8, outlook: .mayRunOut, limitReachedAt: nil,
+                                        range: 64...115, usesPriorWeek: session == nil))
+                } else {
+                    model = AppModel()
+                    await model.refresh()
+                }
                 let dark = CommandLine.arguments.contains("--dark")
+                let exampleOffers: [LimitResetOffer]? = args.contains("--sample-reset-offers") ? [
+                    LimitResetOffer(remaining: 1, startsAt: .distantPast, expiresAt: Date().addingTimeInterval(10 * 86_400)),
+                    LimitResetOffer(remaining: 2, startsAt: .distantPast, expiresAt: Date().addingTimeInterval(12 * 86_400)),
+                ] : nil
                 let renderer = ImageRenderer(
-                    content: PopoverView(model: model, openSettings: {}, openOnboarding: {})
+                    content: PopoverView(model: model, resetConnection: LimitResetConnection(previewOffers: exampleOffers),
+                                         openSettings: {}, openOnboarding: {},
+                                         showsRangeOverride: args.contains("--forecast-range") ? true : nil,
+                                         expandsResetOffersInPreview: args.contains("--expand-reset-offers"))
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .background(dark ? Color.black : Color.white)
                 )

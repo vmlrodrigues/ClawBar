@@ -49,7 +49,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--appcast", required=True)
     p.add_argument("--short-version", required=True, help="CFBundleShortVersionString, e.g. 0.2.0")
-    p.add_argument("--version", required=True, help="CFBundleVersion (build number)")
+    p.add_argument("--version", required=True, type=int, help="CFBundleVersion (build number)")
     p.add_argument("--url", required=True, help="public enclosure (DMG) URL")
     p.add_argument("--sig-attrs", required=True,
                    help='verbatim sign_update output: sparkle:edSignature="…" length="…"')
@@ -65,6 +65,22 @@ def main() -> None:
 
     root, channel = load_or_create(args.appcast, args.title)
 
+    if args.version < 1:
+        raise SystemExit("The build number must be positive.")
+    for previous in channel.findall("item"):
+        previous_version = previous.findtext(s("shortVersionString"))
+        value = previous.findtext(s("version"))
+        if value is None:
+            enclosure = previous.find("enclosure")
+            value = enclosure.get(s("version")) if enclosure is not None else None
+        try:
+            previous_build = int(value)
+        except (TypeError, ValueError):
+            raise SystemExit("An appcast entry has an invalid build number.")
+        if (args.version < previous_build or
+                (args.version == previous_build and args.short_version != previous_version)):
+            raise SystemExit(f"Build {args.version} must advance the appcast past build {previous_build}.")
+
     # Drop any existing item for this short version so re-publishing replaces it.
     for item in list(channel.findall("item")):
         existing = item.find(s("shortVersionString"))
@@ -76,7 +92,7 @@ def main() -> None:
     if args.link:
         ET.SubElement(item, "link").text = args.link
     ET.SubElement(item, "pubDate").text = email.utils.formatdate(localtime=True)
-    ET.SubElement(item, s("version")).text = args.version
+    ET.SubElement(item, s("version")).text = str(args.version)
     ET.SubElement(item, s("shortVersionString")).text = args.short_version
     ET.SubElement(item, s("minimumSystemVersion")).text = args.min_system
     ET.SubElement(item, "enclosure", {

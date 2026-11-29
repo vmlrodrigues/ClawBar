@@ -15,6 +15,21 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+verify_dmg_matches_app() (
+    mount_dir="$(mktemp -d)"
+    trap 'hdiutil detach -quiet "$mount_dir" 2>/dev/null || true; rmdir "$mount_dir" 2>/dev/null || true' EXIT
+    hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "$1"
+
+    packaged_app="$mount_dir/ClawBar.app"
+    codesign --verify --deep --strict "$packaged_app"
+    packaged_hash="$(codesign --display --verbose=4 "$packaged_app" 2>&1 | awk -F= '$1 == "CDHash" { print $2 }')"
+    built_hash="$(codesign --display --verbose=4 "$2" 2>&1 | awk -F= '$1 == "CDHash" { print $2 }')"
+    if [ -z "$built_hash" ] || [ "$packaged_hash" != "$built_hash" ]; then
+        echo "error: the DMG contains a different signed app. Run Scripts/notarize.sh again." >&2
+        exit 1
+    fi
+)
+
 # Cutting a release means editing VERSION first. Publishing a build whose version already
 # has a release would overwrite that entry in the appcast and point it at different bits.
 if [ -f "$ROOT/VERSION" ]; then
@@ -46,13 +61,11 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
 }
 VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"
+SOURCE_REVISION="$(plist ClawBarSourceRevision 2>/dev/null || true)"
 MIN_SYSTEM="$(plist LSMinimumSystemVersion)"
 
 # ---- the built app must correspond to a commit ---------------------------------
-# `gh release create` tags whatever HEAD happens to be. If the release's own work is still
-# uncommitted, the tag lands on the *previous* release's commit, and the published source
-# then contradicts the published binary. That is not hypothetical: v0.4.3, v0.4.4, v0.4.5
-# and v0.5.2 all shipped with the tag on the wrong commit and had to be moved by hand.
+# The release tag must name the commit used to build the DMG.
 #
 # BUILD is the commit count, so a dirty tree also produces a build number that identifies a
 # commit whose contents are not what was built. Checking all three is cheap; each catches a
@@ -65,41 +78,49 @@ if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
     exit 1
 fi
 
-HEAD_VERSION="$(git -C "$ROOT" show HEAD:VERSION 2>/dev/null | tr -d '[:space:]')"
+HEAD_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+if [ "$SOURCE_REVISION" != "$HEAD_COMMIT" ]; then
+    echo "error: the signed bundle was not built from HEAD ($HEAD_COMMIT). Rebuild before publishing." >&2
+    exit 1
+fi
+HEAD_VERSION="$(git -C "$ROOT" show "$HEAD_COMMIT:VERSION" 2>/dev/null | tr -d '[:space:]')"
 if [ "$HEAD_VERSION" != "$VERSION" ]; then
     echo "error: VERSION at HEAD is '$HEAD_VERSION' but the built app says '$VERSION'." >&2
     echo "       Commit the VERSION bump, then rebuild — the binary must match a commit." >&2
     exit 1
 fi
 
-HEAD_BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
+HEAD_BUILD="$(git -C "$ROOT" rev-list --count "$HEAD_COMMIT")"
 if [ "$HEAD_BUILD" != "$BUILD" ]; then
     echo "error: the app was built at commit count $BUILD, but HEAD is $HEAD_BUILD." >&2
     echo "       Rebuild from HEAD so the shipped build number names the tagged commit." >&2
     exit 1
 fi
 
-# The three checks above all interrogate the *local* repository, which is necessary and not
-# sufficient: `gh release create` tags the REMOTE's HEAD. Commit without pushing and the
-# remote is still a commit behind, so the tag lands there instead — with every local guard
-# reporting success.
-#
-# This is not a theoretical gap. v0.5.3 went out with its tag on the wrong commit for
-# exactly this reason, minutes after the other three guards were added to prevent precisely
-# that class of mistake. Local correctness felt like enough right up until it wasn't.
+# Verify that GitHub can address the exact commit even if the branch advances before
+# publication. A shallow clone can lack the local tag for an existing release.
 BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
 REMOTE="${GIT_REMOTE:-origin}"
-git -C "$ROOT" fetch --quiet "$REMOTE" "$BRANCH" 2>/dev/null || true
-if ! git -C "$ROOT" merge-base --is-ancestor HEAD "$REMOTE/$BRANCH" 2>/dev/null; then
+git -C "$ROOT" fetch --quiet "$REMOTE" "$BRANCH"
+if ! git -C "$ROOT" merge-base --is-ancestor "$HEAD_COMMIT" FETCH_HEAD; then
     echo "error: HEAD is not on $REMOTE/$BRANCH yet." >&2
-    echo "       Push before publishing — 'gh release create' tags the remote's HEAD, so an" >&2
-    echo "       unpushed commit puts the tag on whatever the remote last saw." >&2
+    echo "       Push the commit used to build this release." >&2
     echo "       git push $REMOTE $BRANCH" >&2
     exit 1
 fi
 
+if git -C "$ROOT" ls-remote --exit-code "$REMOTE" "refs/tags/v$VERSION" >/dev/null; then
+    echo "error: v$VERSION already exists on $REMOTE. Bump VERSION before publishing." >&2
+    exit 1
+else
+    tag_status=$?
+    [ "$tag_status" = "2" ] || exit "$tag_status"
+fi
+
 SIGN_UPDATE="$(find "$ROOT/.build/artifacts/sparkle" -type f -name sign_update 2>/dev/null | head -1)"
 [ -x "$SIGN_UPDATE" ] || { echo "error: sign_update not found — run 'swift package resolve'" >&2; exit 1; }
+
+verify_dmg_matches_app "$DMG" "$APP"
 
 ASSET="ClawBar-$VERSION.dmg"
 STAGED="$ROOT/dist/$ASSET"
@@ -131,13 +152,12 @@ cat <<EOF
 Local work done — the app at HEAD ($HEAD_BUILD) is what was built, and $REMOTE/$BRANCH has it.
 To publish:
 
-  1. Create the release. This tags the remote's HEAD, which the guards above have confirmed
-     is both pushed and the commit this binary was built from:
+  1. Create the release at the exact commit used to build it:
 
   gh release create "v$VERSION" \\
       "$STAGED#ClawBar $VERSION (macOS, notarised)" \\
       "$STABLE#ClawBar (latest, Apple Silicon)" \\
-      --repo "$REPO" --title "ClawBar $VERSION" --notes "…"
+      --repo "$REPO" --target "$HEAD_COMMIT" --title "ClawBar $VERSION" --notes "…"
 
   2. Then commit the appcast, which advertises it:
 
