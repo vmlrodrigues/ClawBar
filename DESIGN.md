@@ -979,7 +979,8 @@ moved by hand. v0.5.2 was the clearest: the DMG reported `0.5.2 (38)` while comm
 | HEAD is on the freshly fetched remote branch | committed but not pushed |
 
 The script also checks the remote for an existing version tag and requires a stapled
-notarisation ticket on the DMG.
+notarisation ticket on the DMG. It verifies the app inside the DMG against the current
+signed release bundle before signing the update.
 
 ## 12. Versioning
 

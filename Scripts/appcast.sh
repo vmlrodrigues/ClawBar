@@ -15,6 +15,21 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+verify_dmg_matches_app() (
+    mount_dir="$(mktemp -d)"
+    trap 'hdiutil detach -quiet "$mount_dir" 2>/dev/null || true; rmdir "$mount_dir" 2>/dev/null || true' EXIT
+    hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "$1"
+
+    packaged_app="$mount_dir/ClawBar.app"
+    codesign --verify --deep --strict "$packaged_app"
+    packaged_hash="$(codesign --display --verbose=4 "$packaged_app" 2>&1 | awk -F= '$1 == "CDHash" { print $2 }')"
+    built_hash="$(codesign --display --verbose=4 "$2" 2>&1 | awk -F= '$1 == "CDHash" { print $2 }')"
+    if [ -z "$built_hash" ] || [ "$packaged_hash" != "$built_hash" ]; then
+        echo "error: the DMG contains a different signed app. Run Scripts/notarize.sh again." >&2
+        exit 1
+    fi
+)
+
 # Cutting a release means editing VERSION first. Publishing a build whose version already
 # has a release would overwrite that entry in the appcast and point it at different bits.
 if [ -f "$ROOT/VERSION" ]; then
@@ -62,14 +77,14 @@ if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
     exit 1
 fi
 
-HEAD_VERSION="$(git -C "$ROOT" show HEAD:VERSION 2>/dev/null | tr -d '[:space:]')"
+HEAD_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+HEAD_VERSION="$(git -C "$ROOT" show "$HEAD_COMMIT:VERSION" 2>/dev/null | tr -d '[:space:]')"
 if [ "$HEAD_VERSION" != "$VERSION" ]; then
     echo "error: VERSION at HEAD is '$HEAD_VERSION' but the built app says '$VERSION'." >&2
     echo "       Commit the VERSION bump, then rebuild — the binary must match a commit." >&2
     exit 1
 fi
 
-HEAD_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 HEAD_BUILD="$(git -C "$ROOT" rev-list --count "$HEAD_COMMIT")"
 if [ "$HEAD_BUILD" != "$BUILD" ]; then
     echo "error: the app was built at commit count $BUILD, but HEAD is $HEAD_BUILD." >&2
@@ -99,6 +114,8 @@ fi
 
 SIGN_UPDATE="$(find "$ROOT/.build/artifacts/sparkle" -type f -name sign_update 2>/dev/null | head -1)"
 [ -x "$SIGN_UPDATE" ] || { echo "error: sign_update not found — run 'swift package resolve'" >&2; exit 1; }
+
+verify_dmg_matches_app "$DMG" "$APP"
 
 ASSET="ClawBar-$VERSION.dmg"
 STAGED="$ROOT/dist/$ASSET"
