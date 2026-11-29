@@ -108,7 +108,9 @@ enum AnthropicUsageClient {
             fallbackPercentage: http.value(forHTTPHeaderField: "anthropic-ratelimit-unified-fallback-percentage").flatMap(Double.init).flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil },
             fetchedAt: now
         )
-        let valid = reading.session != nil && reading.weekly != nil
+        // A plan may have only one window. A valid meter can stand on its own;
+        // an empty or malformed response cannot replace the last observation.
+        let valid = reading.session != nil || reading.weekly != nil
         if http.statusCode == 429 {
             throw FetchError(kind: .limited, message: "Rate limited", retryAt: retry,
                              snapshot: valid ? reading : nil)

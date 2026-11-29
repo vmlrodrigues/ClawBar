@@ -22,6 +22,7 @@ final class EscapeClosableWindow: NSWindow {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = AppModel()
+    private let resetConnection = LimitResetConnection()
     private let updater = UpdaterController()
     private var statusItem: StatusItemController!
     private var scheduler: PollScheduler!
@@ -48,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scheduler.retryAt = { [weak self] in self?.model.retryAt }
         scheduler.canPoll = { [weak self] in
             guard let self else { return false }
-            return self.model.hasToken && self.model.state != .needsAuth
+            return self.model.state != .needsAuth && self.model.state != .noToken && self.model.hasToken
         }
         if ProcessInfo.processInfo.environment["CLAWBAR_DEBUG"] == "1" {
             scheduler.onPoll = { interval in
@@ -96,14 +97,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.notifier.requestAuthorization()
         statusItem.update()
 
+        let opensSettings = CurrentBuild.isDevelopment && CommandLine.arguments.contains("--show-settings")
         if model.hasToken {
             Task {
                 await model.refresh()
                 scheduler.reschedule()
             }
-        } else {
+        } else if !opensSettings {
             showOnboarding()
         }
+        if opensSettings { showSettings() }
     }
 
     // MARK: - Menu
@@ -209,7 +212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        if let window = popover.contentViewController?.view.window {
+            window.makeKey()
+            // Start without highlighting a control. Tab can still enter the key-view loop.
+            window.makeFirstResponder(nil)
+        }
         Task { await model.refresh() }   // always fresh on open
 
         // Opening the popover is reading the alert, so anything still sitting in
@@ -230,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func makePopover() -> NSPopover {
         let view = PopoverView(
             model: model,
+            resetConnection: resetConnection,
             openSettings: { [weak self] in
                 self?.popover?.performClose(nil)
                 self?.showSettings()
@@ -284,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             raise(existing)
             return
         }
-        let view = SettingsView(model: model, updater: updater, onReplaceToken: { [weak self] in
+        let view = SettingsView(model: model, resetConnection: resetConnection, updater: updater, onReplaceToken: { [weak self] in
             self?.settingsWindow?.close()
             self?.settingsWindow = nil
             self?.showOnboarding()
@@ -378,7 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.scheduler.resume()
-                Task { await self.model.refresh() }
+                Task { await self.model.refresh(queueIfBusy: true) }
             }
         }
     }

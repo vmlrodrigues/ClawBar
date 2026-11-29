@@ -36,7 +36,7 @@ final class StatusItemController {
             let key = "plain|\(text)|\(health)"
             guard key != lastRendered else { return }
             lastRendered = key
-            button.image = CurrentBuild.isDevelopment ? SymbolCache.image("wrench.fill", health: health) : nil
+            button.image = CurrentBuild.channel.menuBarBadgeSymbol.flatMap { SymbolCache.image($0, health: .normal) }
             button.attributedTitle = NSAttributedString(
                 string: text, attributes: [.font: font, .foregroundColor: health.nsColor])
             button.toolTip = tooltip

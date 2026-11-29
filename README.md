@@ -26,10 +26,10 @@ ClawBar lives in the menu bar. The download is Developer ID signed and notarised
 
 ## What it shows
 
-**In the menu bar**, always visible: a glyph for which window you are looking at — a clock
-for the session, a calendar for the week. Choose **Session**, **Weekly**, or **Both**
-in the popover or under **Settings → Menu Bar**. Single-window modes can show a countdown.
-**Both** shows the two percentages.
+**In the menu bar**, the clock identifies the session and the calendar identifies the
+week. Choose **Session**, **Weekly**, or **Both** in **Settings → Menu Bar**.
+Single-window modes can show a countdown. **Both** shows the two percentages.
+[See Menu Bar Settings](docs/menu-bar-settings.png).
 
 **Two global shortcuts**, both set in Settings and both working from any app, with no
 Accessibility permission needed:
@@ -50,26 +50,33 @@ a colour that fires when nothing needs doing is a colour you stop reading.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/windows-dark.png">
   <img src="docs/windows-light.png" width="460"
-       alt="ClawBar 0.5.10 popover. The current session shows 7% used. All models shows
-            45% used and a weekly projection of 90%. Below are the menu bar mode picker,
-            refresh status, Settings, and quit controls.">
+       alt="ClawBar popover with sample readings. The current session shows 22% used.
+            All models shows 14% used and a weekly projection of 89%. The Limit resets
+            link and the footer controls appear below the meters.">
 </picture>
-
-_ClawBar 0.5.10 with sample readings._
 
 - Percentage used, a progress bar, and when the window resets — named by day, so
   `resets Thu 5:00 am · in 4d 8h` rather than an ambiguous bare time. Times and dates use
   your own conventions: the 12- or 24-hour clock as your system is set, and the field order
   your locale puts them in.
-- **A projection for the week.** A translucent extension of the bar shows where you are
-  heading, with the figure on a caret beneath it. If you are heading past 100%, chevrons
-  appear beyond the bar's right edge — `›`, `››`, `›››` — because a clamped bar cannot
-  tell you whether you will scrape past the limit or blow through it twice over.
-- **Usage credits**, if you have them and have used any. Redeemable limit reset offers
-  and expiry dates are available in [Claude Usage](https://claude.ai/settings/usage).
+- **Usage projections** show the estimated end-of-window percentage on the meter.
+  The session projection appears once it reaches 60%. Chevrons mark overflow past 100%.
+- After a weekly reset, **Based on recent history** identifies an estimate that uses
+  the previous week's observed pace. It switches to the current week's pace after
+  a day of readings. **Settings → Menu Bar → Show weekly forecast range** adds
+  low and high estimates to the popover. In that view, chevrons mark overflow at the
+  high end of the range.
+- If only one usage window is available, the menu bar shows that reading and the
+  popover labels the missing window.
+- **Usage credits**, if you have them and have used any.
+- **Limit resets** opens Claude's Usage page to check offers and expiry dates. The setup
+  token supplies usage windows and their reset times. Banked offers are tracked separately
+  by Claude. The Usage page is also available under **Settings → General**.
 - How fresh the reading is, which turns amber past five minutes.
 
-Notifications fire at **80%** and **95%** per window, once per crossing.
+Notifications fire at **80%** and **95%** per window, once per crossing. The optional
+weekly forecast alert in **Settings → Alerts** fires at most once per weekly window
+after a full day of readings in that window.
 
 ## Requirements
 
@@ -129,9 +136,9 @@ are the payload.
 Three consequences worth understanding before you rely on it.
 
 **These headers are undocumented.** They are not in Anthropic's published response-header
-table. They can change shape or vanish without notice. ClawBar validates both windows,
-retains the last valid reading on failure, and marks usage unavailable rather than
-presenting missing data as zero. Retries back off and respect server retry instructions.
+table. They can change shape or vanish without notice. ClawBar validates each window
+independently, retains the last valid reading on failure, and marks missing data as
+unavailable. Retries back off and respect server retry instructions.
 [VERIFICATION.md](VERIFICATION.md) records exactly what was observed and how, so a future
 failure can be diagnosed rather than guessed at.
 
@@ -179,6 +186,10 @@ the development app copies an existing ClawBar token into its own Keychain entry
 replacing or removing that copy does not change the release token. Sparkle updates and
 launch-at-login changes are disabled. The installed release is not replaced.
 Build production explicitly with `BUILD_CHANNEL=release ./Scripts/build.sh`.
+
+ClawBar Dev has an opt-in **Show Claude Code reset offers** setting under **General**.
+The prototype reads the signed-in Claude Code account's Keychain item when you check
+for offers. Usage meters still use the setup token. Release builds link to Claude Usage.
 
 Builds for the host architecture and signs it with the first Developer ID in your Keychain.
 Releases are Apple Silicon only; `--arch arm64 --arch x86_64` would make it universal if you

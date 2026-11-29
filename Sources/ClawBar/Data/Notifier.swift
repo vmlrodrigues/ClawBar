@@ -23,9 +23,14 @@ final class Notifier {
     }
 
     private var states: [String: WindowState] = [:]
+    private static let forecastAlertKey = "lastWeeklyForecastAlert"
+    private var forecastDelivery: Task<Void, Never>?
 
     func reset() {
         states.removeAll()
+        forecastDelivery?.cancel()
+        forecastDelivery = nil
+        UserDefaults.standard.removeObject(forKey: Self.forecastAlertKey)
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     }
 
@@ -52,6 +57,43 @@ final class Notifier {
         fired += check(key: "session", label: "Current session", window: snapshot.session)
         fired += check(key: "weekly", label: "Weekly limit", window: snapshot.weekly)
         return fired
+    }
+
+    static func shouldNotifyForecast(_ projection: Projection?, window: UsageWindow?,
+                                     observedAt: Date, lastAlert: Date?) -> Bool {
+        guard let projection, !projection.usesPriorWeek, projection.projectedPercent >= 100,
+              let window, window.percent < 100, window.resetsAt > observedAt else { return false }
+        return lastAlert.map { abs($0.timeIntervalSince(window.resetsAt)) >= 60 } ?? true
+    }
+
+    func evaluateWeeklyForecast(_ projection: Projection?, snapshot: Snapshot) {
+        let defaults = UserDefaults.standard
+        guard forecastDelivery == nil, Preferences.shared.weeklyForecastAlerts, let window = snapshot.weekly,
+              let projection,
+              Self.shouldNotifyForecast(projection, window: window, observedAt: snapshot.fetchedAt,
+                                        lastAlert: defaults.object(forKey: Self.forecastAlertKey) as? Date)
+        else { return }
+        forecastDelivery = Task {
+            defer { if !Task.isCancelled { forecastDelivery = nil } }
+            let authorization = await authorizationStatus()
+            guard authorization == .authorized || authorization == .provisional,
+                  !Task.isCancelled, Preferences.shared.weeklyForecastAlerts,
+                  window.resetsAt > Date() else { return }
+            let request = notification(title: "Weekly usage forecast: \(projection.projectedPercent)%",
+                                       body: "At the current pace, you could reach your weekly limit before it resets.")
+            let center = UNUserNotificationCenter.current()
+            do {
+                try await center.add(request)
+                if Task.isCancelled {
+                    center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                    center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                } else {
+                    defaults.set(window.resetsAt, forKey: Self.forecastAlertKey)
+                }
+            } catch {
+                // The next eligible poll can retry if macOS rejected the request.
+            }
+        }
     }
 
     private func check(key: String, label: String, window: UsageWindow?) -> [String] {
@@ -83,13 +125,14 @@ final class Notifier {
     }
 
     private func post(title: String, body: String) {
+        UNUserNotificationCenter.current().add(notification(title: title, body: body))
+    }
+
+    private func notification(title: String, body: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        let request = UNNotificationRequest(identifier: UUID().uuidString,
-                                            content: content,
-                                            trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        return UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
     }
 }

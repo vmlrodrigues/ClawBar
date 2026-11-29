@@ -8,6 +8,8 @@ struct Projection {
     let daysRemaining: Double
     let outlook: Outlook
     let limitReachedAt: Date?     // nil unless the limit arrives before the reset
+    var range: ClosedRange<Int>? = nil
+    var usesPriorWeek = false
 }
 
 /// Keeps just enough history to project where the weekly window will land.
@@ -21,8 +23,8 @@ final class ProjectionHistory {
 
     private struct Sample: Codable {
         let t: Double        // epoch seconds
-        let u: Double        // weekly utilization, 0...1
-        let reset: Double    // the weekly window's reset epoch, so rollovers are detectable
+        let u: Double?       // weekly utilization, 0...1
+        let reset: Double?   // weekly reset epoch
         // Session equivalents. Optional so histories written before session projections
         // existed still decode rather than being discarded.
         var su: Double?
@@ -38,6 +40,9 @@ final class ProjectionHistory {
 
     private static let retention: TimeInterval = 8 * 86_400
     private static let minimumGap: TimeInterval = 10 * 60
+    private static let week: TimeInterval = 7 * 86_400
+    private static let maxRolloverGap: TimeInterval = 18 * 3_600
+    static let freshnessInterval: TimeInterval = 5 * 60
 
     /// Below a day of history the estimator is untested and swings wildly — in the
     /// backtest it moved 17 points inside the first 2.5 days. Show nothing until then.
@@ -66,10 +71,10 @@ final class ProjectionHistory {
     }
 
     func record(_ snapshot: Snapshot) {
-        guard let weekly = snapshot.weekly else { return }
+        guard snapshot.weekly != nil || snapshot.session != nil else { return }
         let sample = Sample(t: snapshot.fetchedAt.timeIntervalSince1970,
-                            u: weekly.utilization,
-                            reset: weekly.resetsAt.timeIntervalSince1970,
+                            u: snapshot.weekly?.utilization,
+                            reset: snapshot.weekly?.resetsAt.timeIntervalSince1970,
                             su: snapshot.session?.utilization,
                             sr: snapshot.session?.resetsAt.timeIntervalSince1970)
         latestObservation = sample
@@ -94,19 +99,44 @@ final class ProjectionHistory {
     /// went to zero, whether that was the weekly rollover or one of the mid-window
     /// resets Anthropic applies. Anchoring here means those resets need no special
     /// handling — they simply become the new starting line.
-    private func baseline(for window: UsageWindow, kind: Kind) -> Sample? {
-        let reset = window.resetsAt.timeIntervalSince1970
-        let inWindow = samples.filter { s in
+    private func readings(reset: Double, kind: Kind, through time: Double) -> [Sample] {
+        var inWindow = samples.filter { s in
             guard let r = s.reset(kind), s.utilization(kind) != nil else { return false }
-            return abs(r - reset) < 1
+            return s.t < reset && s.t <= time && abs(r - reset) < 1
         }
-        guard var base = inWindow.first else { return nil }
-        for i in 1..<max(inWindow.count, 1) {
-            guard let a = inWindow[i].utilization(kind),
-                  let b = inWindow[i - 1].utilization(kind) else { continue }
-            if a < b - 0.02 { base = inWindow[i] }
+        if let latestObservation, latestObservation.t == time, latestObservation.t < reset,
+           latestObservation.t != inWindow.last?.t, latestObservation.utilization(kind) != nil,
+           let latestReset = latestObservation.reset(kind), abs(latestReset - reset) < 1 {
+            inWindow.append(latestObservation)
         }
-        return base
+        return inWindow
+    }
+
+    private func baselineIndex(in readings: [Sample], kind: Kind) -> Int {
+        var index = 0
+        for i in readings.indices.dropFirst() {
+            guard let a = readings[i].utilization(kind),
+                  let b = readings[i - 1].utilization(kind) else { continue }
+            if (b - a) * 100 > 2.000_001 { index = i }
+        }
+        return index
+    }
+
+    private func priorWeeklyPace(reset: Double, first: Sample) -> (rate: Double, days: Double)? {
+        let priorReset = reset - Self.week
+        guard first.t >= priorReset else { return nil }
+        let previous = readings(reset: priorReset, kind: .weekly, through: first.t)
+        guard let start = previous.first, let end = previous.last,
+              first.t - end.t <= Self.maxRolloverGap,
+              baselineIndex(in: previous, kind: .weekly) == 0,
+              let beginning = start.u, let ending = end.u,
+              zip(previous, previous.dropFirst()).allSatisfy({ older, newer in
+                  (0...Self.maxRolloverGap).contains(newer.t - older.t)
+              }) else { return nil }
+        let days = (end.t - start.t) / 86_400
+        guard days >= Self.minimumElapsedDays else { return nil }
+        // The unobserved time around the reset contributes no evidence.
+        return (max(0, (ending - beginning) * 100) / days, days)
     }
 
     /// A session projection is only worth showing when it has something to say.
@@ -125,41 +155,63 @@ final class ProjectionHistory {
               let latestReset = latest.reset(kind),
               abs(latestReset - window.resetsAt.timeIntervalSince1970) < 1,
               latest.utilization(kind) == window.utilization,
-              now.timeIntervalSince1970 - latest.t <= 5 * 60,
-              let base = baseline(for: window, kind: kind),
-              let baseUtilization = base.utilization(kind) else { return nil }
+              now.timeIntervalSince1970 - latest.t <= Self.freshnessInterval else { return nil }
+
+        let inWindow = readings(reset: latestReset, kind: kind, through: latest.t)
+        guard !inWindow.isEmpty else { return nil }
+        let baseIndex = baselineIndex(in: inWindow, kind: kind)
+        let base = inWindow[baseIndex]
+        guard let baseUtilization = base.utilization(kind) else { return nil }
 
         let observedAt = Date(timeIntervalSince1970: latest.t)
         let elapsedDays = (latest.t - base.t) / 86_400
         // A five-hour window cannot wait a day for history; an hour is the equivalent
         // share of it.
         let minimumElapsed = kind == .weekly ? Self.minimumElapsedDays : 1.0 / 24
-        guard elapsedDays >= minimumElapsed else { return nil }
-
         let current = window.utilization * 100
-        let consumed = current - baseUtilization * 100
-        guard consumed > 0 else { return nil }        // nothing used yet; no rate to fit
-
-        let rate = consumed / elapsedDays
+        let consumed = max(0, current - baseUtilization * 100)
+        let rate: Double
+        let rateUncertainty: Double
+        let usesPriorWeek: Bool
+        if elapsedDays >= minimumElapsed {
+            guard consumed > 0 else { return nil }
+            rate = consumed / elapsedDays
+            rateUncertainty = 1 / elapsedDays
+            usesPriorWeek = false
+        } else if kind == .weekly, baseIndex == 0, elapsedDays >= 0,
+                  let prior = priorWeeklyPace(reset: latestReset, first: base) {
+            // The new week gains weight over its first observed day.
+            rate = prior.rate * (1 - elapsedDays) + consumed
+            rateUncertainty = (1 - elapsedDays) / prior.days
+                + (elapsedDays > 0 ? 1 + abs(rate - prior.rate) : 0)
+            usesPriorWeek = true
+        } else {
+            return nil
+        }
         let remainingDays = max(0, window.resetsAt.timeIntervalSince(observedAt)) / 86_400
         let projected = current + rate * remainingDays
 
         // Never claim more precision than the horizon supports.
         let margin = max(3, Self.errorPointsPerDay * remainingDays)
+            + (kind == .weekly ? rateUncertainty * remainingDays : 0)
+        let lower = max(current, projected - margin)
+        let upper = projected + margin
         let outlook: Projection.Outlook
-        if projected + margin < 100 {
+        if upper < 100 {
             outlook = .onTrack
-        } else if projected - margin > 100 {
+        } else if lower > 100 {
             outlook = .willRunOut
         } else {
             outlook = .mayRunOut
         }
 
         var limitReachedAt: Date?
-        if rate > 0, projected > 100 {
+        if rate > 0, projected > 100, current < 100 {
             limitReachedAt = observedAt.addingTimeInterval((100 - current) / rate * 86_400)
         }
 
+        guard projected.isFinite, lower >= 0, upper.isFinite,
+              upper.rounded(.up) < Double(Int.max) else { return nil }
         let percent = Int(projected.rounded())
         if kind == .session, percent < Self.sessionDisplayThreshold { return nil }
 
@@ -167,6 +219,8 @@ final class ProjectionHistory {
                           projectedPercent: percent,
                           daysRemaining: remainingDays,
                           outlook: outlook,
-                          limitReachedAt: limitReachedAt)
+                          limitReachedAt: limitReachedAt,
+                          range: kind == .weekly ? Int(lower.rounded(.down))...Int(upper.rounded(.up)) : nil,
+                          usesPriorWeek: usesPriorWeek)
     }
 }

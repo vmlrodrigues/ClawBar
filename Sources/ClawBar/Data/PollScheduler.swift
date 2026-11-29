@@ -5,8 +5,8 @@ import Foundation
 @MainActor
 final class PollScheduler {
     private var timer: DispatchSourceTimer?
-    /// The interval the pending timer was armed with, so an unchanged tier is a no-op.
-    private var scheduledInterval: TimeInterval??
+    private(set) var scheduledDeadline: DispatchTime?
+    private var timerGeneration = 0
     private var isSuspended = false
     private var scheduledRetryAt: Date?
 
@@ -38,37 +38,29 @@ final class PollScheduler {
 
     /// Re-arms a one-shot timer at the currently appropriate interval. Called after each
     /// poll and whenever the inputs change (activity, preference, utilization).
-    func reschedule() {
-        let wanted = currentInterval
+    func reschedule(now: DispatchTime = .now(), wallTime: Date = Date()) {
+        guard !isSuspended, canPoll(), let interval = currentInterval else {
+            cancelTimer()
+            return
+        }
         let retry = retryAt()
+        let deadline = now + max(interval, retry?.timeIntervalSince(wallTime) ?? 0)
+        // Activity may advance a pending poll. A quieter tier must not keep pushing
+        // it out. A changed retry deadline is different and can require a later poll.
+        if let scheduledDeadline, scheduledRetryAt == retry, scheduledDeadline <= deadline { return }
 
-        // Leave a pending timer alone when the interval has not changed.
-        //
-        // This is load-bearing. `reschedule()` is called on every filesystem event, and
-        // FSEvents delivers one roughly every five seconds while Claude Code is running.
-        // Re-arming unconditionally restarted the sixty-second countdown each time, so
-        // the timer never reached zero and a poll only happened once activity stopped
-        // for a full minute — the harder you worked, the less often it refreshed, which
-        // is precisely inverted from the intent.
-        if timer != nil, scheduledInterval == wanted, scheduledRetryAt == retry, canPoll() { return }
-
-        timer?.cancel()
-        timer = nil
-        scheduledInterval = wanted
+        cancelTimer()
         scheduledRetryAt = retry
-        guard !isSuspended, canPoll(), let interval = wanted else { return }
+        let generation = timerGeneration
 
         let t = DispatchSource.makeTimerSource(queue: .main)
         // Generous leeway lets the OS coalesce this with other timers — the single
         // biggest power win available to a background menu bar app.
-        let delay = max(interval, retry?.timeIntervalSinceNow ?? 0)
-        t.schedule(deadline: .now() + delay, leeway: .seconds(max(1, Int(interval / 4))))
+        t.schedule(deadline: deadline, leeway: .seconds(max(1, Int(interval / 4))))
         t.setEventHandler { [weak self] in
-            guard let self else { return }
-            Task { @MainActor in
-                // Cleared before polling so the reschedule below re-arms rather than
-                // seeing a stale non-nil timer and returning early.
-                self.timer = nil
+            Task { @MainActor [weak self] in
+                guard let self, self.timerGeneration == generation else { return }
+                self.cancelTimer()
                 if let debug = self.onPoll { debug(interval) }
                 await self.poll()
                 self.reschedule()
@@ -76,6 +68,7 @@ final class PollScheduler {
         }
         t.resume()
         timer = t
+        scheduledDeadline = deadline
     }
 
     /// Set under CLAWBAR_DEBUG to observe the real cadence; nil otherwise.
@@ -83,9 +76,15 @@ final class PollScheduler {
 
     func suspend() {
         isSuspended = true
+        cancelTimer()
+    }
+
+    private func cancelTimer() {
+        timerGeneration &+= 1
         timer?.cancel()
         timer = nil
-        scheduledInterval = nil   // forces resume() to genuinely re-arm
+        scheduledDeadline = nil
+        scheduledRetryAt = nil
     }
 
     func resume() {

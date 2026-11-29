@@ -2,314 +2,410 @@ import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
-  enum Pane: String, CaseIterable {
-    case general = "General"
-    case menuBar = "Menu Bar"
-    case alerts = "Alerts"
-    case privacy = "Data & Privacy"
-    case about = "About"
-    var symbol: String {
-      switch self {
-      case .general: return "slider.horizontal.3"
-      case .menuBar: return "menubar.rectangle"
-      case .alerts: return "bell"
-      case .privacy: return "checkmark.shield"
-      case .about: return "info.circle"
-      }
-    }
-  }
-  @State private var selected: Pane = .general
-  @ObservedObject var model: AppModel
-  @ObservedObject var prefs = Preferences.shared
-  // Observed, not just read: registration completes a runloop pass after the preference
-  // changes, so without this the shortcut warnings render from stale state and never
-  // correct themselves.
-  @ObservedObject var hotKeys = HotKeyCenter.shared
-  @ObservedObject var updater: UpdaterController
-  var onReplaceToken: () -> Void
+    enum Pane: String, CaseIterable {
+        case general = "General", menuBar = "Menu Bar", alerts = "Alerts"
+        case privacy = "Data & Privacy", about = "About"
 
-  @State private var launchAtLogin = !CurrentBuild.isDevelopment && SMAppService.mainApp.status == .enabled
-  @State private var launchError: String?
-  @State private var notificationWarning: String?
-  @State private var confirmDisconnect = false
-
-  init(
-    model: AppModel, updater: UpdaterController, initialPane: Pane = .general,
-    onReplaceToken: @escaping () -> Void
-  ) {
-    self.model = model
-    self.updater = updater
-    self.onReplaceToken = onReplaceToken
-    _selected = State(initialValue: initialPane)
-  }
-
-  var body: some View {
-    HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(CurrentBuild.displayName).font(.system(size: 16, weight: .semibold))
-          .padding(.horizontal, 11).padding(.bottom, 10)
-        ForEach(Pane.allCases, id: \.self) { pane in
-          Button {
-            selected = pane
-          } label: {
-            Label(pane.rawValue, systemImage: pane.symbol)
-              .font(.system(size: 15, weight: selected == pane ? .semibold : .regular))
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, 10).padding(.vertical, 8)
-              .background(
-                selected == pane ? Color.accentColor.opacity(0.15) : .clear,
-                in: RoundedRectangle(cornerRadius: 6)
-              )
-              .contentShape(Rectangle())
-          }.buttonStyle(.plain)
-        }
-        Spacer()
-      }.padding(12).frame(width: 184).background(.ultraThinMaterial)
-      Divider()
-      if CommandLine.arguments.contains("--render-settings") {
-        paneContent
-      } else {
-        ScrollView { paneContent }
-      }
-    }
-    .task {
-      switch await updater.notificationAuthorization() {
-      case .denied:
-        notificationWarning = "Notifications are turned off for ClawBar in System Settings."
-      case .notDetermined:
-        notificationWarning = "macOS has not been asked for permission yet."
-      default:
-        notificationWarning = nil
-      }
-    }
-    .frame(width: 650, height: 520)
-    .alert("Remove your Claude token?", isPresented: $confirmDisconnect) {
-      Button("Cancel", role: .cancel) {}
-      Button("Remove Token", role: .destructive) { model.disconnect() }
-    } message: {
-      Text(
-        "ClawBar will disconnect and clear its current readings and projection history. You can reconnect with a token later."
-      )
-    }
-  }
-
-  private var paneContent: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      Text(selected.rawValue).font(.title2.weight(.semibold))
-
-      if selected == .menuBar {
-        section("Display") {
-          Picker("Show in bar", selection: $prefs.barMode) {
-            ForEach(BarMode.allCases) { Text($0.label).tag($0) }
-          }
-          Picker("Format", selection: $prefs.barFormat) {
-            Text("7% · 28m").tag(BarFormat.percentTime)
-            Text("28m · 7%").tag(BarFormat.timePercent)
-            Text("7%").tag(BarFormat.percent)
-            Text("28m").tag(BarFormat.time)
-          }.disabled(prefs.barMode == .both)
-          if prefs.barMode == .both {
-            Text("Both windows show percentages to keep the menu bar compact.")
-              .font(.system(size: 12)).foregroundStyle(.secondary)
-          }
-        }
-        section("Keyboard shortcuts") {
-          Toggle("Cycle session → weekly → both", isOn: $prefs.hotKeyEnabled)
-          ShortcutRecorder(
-            keyCode: $prefs.hotKeyCode,
-            modifiers: $prefs.hotKeyModifiers,
-            isEnabled: prefs.hotKeyEnabled,
-            otherKeyCode: prefs.popoverHotKeyCode,
-            otherModifiers: prefs.popoverHotKeyModifiers)
-          shortcutStatus(
-            enabled: prefs.hotKeyEnabled,
-            modifiers: prefs.hotKeyModifiers,
-            registered: hotKeys.isRegistered(.cycleBarMode))
-
-          Divider().padding(.vertical, 2)
-
-          Toggle("Show the popover", isOn: $prefs.popoverHotKeyEnabled)
-          ShortcutRecorder(
-            keyCode: $prefs.popoverHotKeyCode,
-            modifiers: $prefs.popoverHotKeyModifiers,
-            isEnabled: prefs.popoverHotKeyEnabled,
-            otherKeyCode: prefs.hotKeyCode,
-            otherModifiers: prefs.hotKeyModifiers)
-          shortcutStatus(
-            enabled: prefs.popoverHotKeyEnabled,
-            modifiers: prefs.popoverHotKeyModifiers,
-            registered: hotKeys.isRegistered(.showPopover))
-
-          Text("Both work from any app. No Accessibility permission needed.")
-            .font(.system(size: 12)).foregroundStyle(.secondary)
-        }
-      }
-
-      if selected == .alerts {
-        section("Alerts") {
-          Toggle("Notify at 80% and 95%", isOn: $prefs.notificationsEnabled)
-          // Without this the toggle can sit on while macOS silently drops every
-          // alert, and there is nothing in the app to suggest why.
-          if prefs.notificationsEnabled, let warning = notificationWarning {
-            HStack(spacing: 6) {
-              Label(warning, systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 12)).foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-              Button("Open Settings") {
-                if let url = URL(
-                  string: "x-apple.systempreferences:com.apple.preference.notifications")
-                {
-                  NSWorkspace.shared.open(url)
-                }
-              }
-              .controlSize(.small)
+        var symbol: String {
+            switch self {
+            case .general: return "slider.horizontal.3"
+            case .menuBar: return "menubar.rectangle"
+            case .alerts: return "bell"
+            case .privacy: return "checkmark.shield"
+            case .about: return "info.circle"
             }
-          }
         }
-        Text("Warnings clear from Notification Centre when you open the popover.")
-          .font(.system(size: 12)).foregroundStyle(.secondary)
-      }
+    }
 
-      if selected == .privacy {
-        section("Diagnostics") {
-          Toggle("Keep a usage log", isOn: $prefs.writeUsageLog)
-          Text("Appends a line whenever a reading changes. No token, no conversation content.")
-            .font(.system(size: 12)).foregroundStyle(.secondary)
-          Button("Show in Finder") {
-            NSWorkspace.shared.selectFile(
-              UsageLog.directory.appending(path: "usage-log.jsonl").path,
-              inFileViewerRootedAtPath: UsageLog.directory.path)
-          }
-          .controlSize(.small)
+    static let preferredSize = CGSize(width: 620, height: 472)
+
+    @ObservedObject var model: AppModel
+    @ObservedObject var resetConnection: LimitResetConnection
+    @ObservedObject var prefs = Preferences.shared
+    @ObservedObject var hotKeys = HotKeyCenter.shared
+    @ObservedObject var updater: UpdaterController
+    let onReplaceToken: () -> Void
+    let rendersPreview: Bool
+
+    @State private var selected: Pane
+    @State private var launchAtLogin = !CurrentBuild.isDevelopment && SMAppService.mainApp.status == .enabled
+    @State private var launchError: String?
+    @State private var notificationWarning: String?
+    @State private var confirmDisconnect = false
+
+    init(model: AppModel, resetConnection: LimitResetConnection, updater: UpdaterController, initialPane: Pane = .general,
+         rendersPreview: Bool = false, onReplaceToken: @escaping () -> Void) {
+        self.model = model
+        self.resetConnection = resetConnection
+        self.updater = updater
+        self.rendersPreview = rendersPreview
+        self.onReplaceToken = onReplaceToken
+        _selected = State(initialValue: initialPane)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(selected.rawValue).font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    pane
+                }
+                .font(.system(size: 14))
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .id(selected)
         }
-        Text(
-          "Your token is stored in macOS Keychain. Usage checks send a tiny request to Anthropic; ClawBar does not read your conversations."
-        )
-        .font(.system(size: 12)).foregroundStyle(.secondary)
-        Text("Usage is read from undocumented response headers and may break without notice.")
-          .font(.system(size: 12)).foregroundStyle(.secondary)
-      }
+        .frame(width: Self.preferredSize.width, height: Self.preferredSize.height)
+        .task {
+            if !rendersPreview { await updateNotificationWarning() }
+        }
+        .alert("Remove your Claude token?", isPresented: $confirmDisconnect) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove Token", role: .destructive) { model.disconnect() }
+        } message: {
+            Text("ClawBar will disconnect and clear its current readings and projection history. You can reconnect with a token later.")
+        }
+    }
 
-      if selected == .general {
-        section("Startup") {
-          Toggle("Launch at login", isOn: $launchAtLogin)
-            .onChange(of: launchAtLogin) { _, wanted in
-              guard !CurrentBuild.isDevelopment else { return }
-              do {
-                if wanted {
-                  try SMAppService.mainApp.register()
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(CurrentBuild.displayName)
+                .font(.system(size: 16, weight: .semibold))
+                .padding(.horizontal, 11)
+                .padding(.bottom, 10)
+            ForEach(Pane.allCases, id: \.self) { pane in
+                Button { selected = pane } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: pane.symbol)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        Text(pane.rawValue)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                    }
+                        .font(.system(size: 15, weight: selected == pane ? .semibold : .regular))
+                        .imageScale(.large)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(selected == pane ? Color.accentColor.opacity(0.15) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected == pane ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .padding(12)
+        .frame(width: 184)
+        .background(.ultraThinMaterial)
+    }
+
+    @ViewBuilder private var pane: some View {
+        switch selected {
+        case .general: general
+        case .menuBar: menuBar
+        case .alerts: alerts
+        case .privacy: privacy
+        case .about: about
+        }
+    }
+
+    private var general: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            group {
+                if CurrentBuild.isDevelopment {
+                    settingsRow("Launch at login", detail: "Managed by the installed release.") {
+                        Text("Disabled").foregroundStyle(.secondary)
+                    }
                 } else {
-                  try SMAppService.mainApp.unregister()
+                    settingsRow("Launch at login") {
+                        Toggle("Launch at login", isOn: $launchAtLogin)
+                            .labelsHidden()
+                            .onChange(of: launchAtLogin) { _, wanted in
+                                do {
+                                    if wanted { try SMAppService.mainApp.register() }
+                                    else { try SMAppService.mainApp.unregister() }
+                                    launchError = nil
+                                } catch {
+                                    launchError = error.localizedDescription
+                                    launchAtLogin = SMAppService.mainApp.status == .enabled
+                                }
+                            }
+                    }
+                    if let launchError { warning(launchError) }
                 }
-                launchError = nil
-              } catch {
-                launchError = error.localizedDescription
-                launchAtLogin = SMAppService.mainApp.status == .enabled
-              }
             }
-            .disabled(CurrentBuild.isDevelopment)
-          if CurrentBuild.isDevelopment {
-            Text("Login-item changes are disabled in development builds.")
-              .font(.system(size: 12)).foregroundStyle(.secondary)
-          }
-          if let launchError {
-            Text(launchError).font(.system(size: 12)).foregroundStyle(.orange)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        section("Connection") {
-          Label(
-            connectionLabel,
-            systemImage: model.hasToken && model.state == .ok
-              ? "checkmark.circle" : "person.crop.circle.badge.exclamationmark"
-          )
-          .foregroundStyle(model.hasToken && model.state == .ok ? Color.primary : Color.orange)
-          HStack {
-            Button("Replace token…") { onReplaceToken() }.controlSize(.small)
-            Button("Remove token…") { confirmDisconnect = true }.controlSize(.small)
-              .disabled(!model.hasToken)
-          }
-        }
 
-        section("Updates") {
-          if CurrentBuild.isDevelopment {
-            Text("Updates are disabled in development builds.")
-              .font(.system(size: 12)).foregroundStyle(.secondary)
-          } else {
-          Toggle("Check automatically", isOn: $updater.automaticallyChecks)
-          HStack(spacing: 8) {
-            Button("Check Now") { updater.checkForUpdates() }
-              .controlSize(.small)
-              .disabled(!updater.canCheck)
-            Text(
-              updater.lastCheck.map {
-                "Last checked \(shortDuration(Date().timeIntervalSince($0))) ago"
-              } ?? "Never checked"
-            )
-            .font(.system(size: 12)).foregroundStyle(.secondary)
-          }
-          }
-        }
-      }
+            group {
+                settingsRow("Claude connection", detail: "Uses a Claude Code setup token.") {
+                    Label {
+                        Text(connectionLabel)
+                    } icon: {
+                        Image(systemName: connectionSymbol)
+                            .foregroundStyle(connectionColor)
+                    }
+                }
+                Divider()
+                HStack(spacing: 8) {
+                    Button(model.hasToken ? "Replace token…" : "Connect…", action: onReplaceToken)
+                    if model.hasToken {
+                        Button("Remove token…") { confirmDisconnect = true }
+                    }
+                }
+                .controlSize(.small)
+                Link("Open Claude Usage", destination: ClaudeCode.usagePage)
+                    .font(.system(size: 12))
+                if CurrentBuild.isDevelopment {
+                    Divider()
+                    resetOffersSettings
+                }
+            }
 
-      if selected == .about {
-        ClawBarMark(size: 58)
-        VStack(alignment: .leading, spacing: 3) {
-          Text("\(CurrentBuild.displayName) \(updater.version)")
-            .font(.system(size: 14, weight: .medium))
-          Text("Your Claude allowance, at a glance.")
-            .font(.system(size: 12)).foregroundStyle(.secondary)
-          Text("Independent and unofficial. Not made or endorsed by Anthropic.")
-            .font(.system(size: 12)).foregroundStyle(.secondary)
+            group {
+                if CurrentBuild.isDevelopment {
+                    settingsRow("Software updates", detail: "Available in the installed release.") {
+                        Text("Disabled").foregroundStyle(.secondary)
+                    }
+                } else {
+                    settingsRow("Software updates", detail: updater.lastCheck.map {
+                        "Last checked \(shortDuration(Date().timeIntervalSince($0))) ago."
+                    } ?? "Never checked.") {
+                        Button("Check Now") { updater.checkForUpdates() }
+                            .controlSize(.small)
+                            .disabled(!updater.canCheck)
+                    }
+                    Divider()
+                    settingsRow("Check automatically") {
+                        Toggle("Check automatically", isOn: $updater.automaticallyChecks)
+                            .labelsHidden()
+                    }
+                }
+            }
+        }
+    }
+
+    private var resetOffersSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            settingsRow("Show Claude Code reset offers",
+                        detail: "Read reset offers for the Claude Code account signed in on this Mac.") {
+                Toggle("Show Claude Code reset offers", isOn: Binding(
+                    get: { resetConnection.isEnabled },
+                    set: { resetConnection.setEnabled($0) }
+                ))
+                .labelsHidden()
+            }
+            if resetConnection.isEnabled {
+                HStack(spacing: 8) {
+                    Button("Check Now") { resetConnection.refresh() }
+                        .controlSize(.small)
+                    switch resetConnection.status {
+                    case .idle: EmptyView()
+                    case .checking: Text("Checking…").foregroundStyle(.secondary)
+                    case .loaded: Text("Connected").foregroundStyle(.secondary)
+                    case .failed(let message): Text(message).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.system(size: 12))
+            }
+        }
+    }
+
+    private var menuBar: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            group {
+                settingsRow("Show in menu bar") {
+                    Picker("Show in menu bar", selection: $prefs.barMode) {
+                        ForEach(BarMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 138)
+                }
+                Divider()
+                if prefs.barMode == .both {
+                    settingsRow("Format", detail: "Both windows show percentages.") {
+                        Text("Percent only").foregroundStyle(.secondary)
+                    }
+                } else {
+                    settingsRow("Format") {
+                        Picker("Format", selection: $prefs.barFormat) {
+                            Text("7% · 28m").tag(BarFormat.percentTime)
+                            Text("28m · 7%").tag(BarFormat.timePercent)
+                            Text("7%").tag(BarFormat.percent)
+                            Text("28m").tag(BarFormat.time)
+                        }
+                        .labelsHidden()
+                        .frame(width: 138)
+                    }
+                }
+                Divider()
+                settingsRow("Show weekly forecast range", detail: "Add low and high estimates to the popover.") {
+                    Toggle("Show weekly forecast range", isOn: $prefs.showsWeeklyForecastRange)
+                        .labelsHidden()
+                }
+            }
+
+            group {
+                Text("Keyboard shortcuts").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                shortcutRow("Open the popover", enabled: $prefs.popoverHotKeyEnabled,
+                            code: $prefs.popoverHotKeyCode, modifiers: $prefs.popoverHotKeyModifiers,
+                            otherCode: prefs.hotKeyCode, otherModifiers: prefs.hotKeyModifiers,
+                            action: .showPopover)
+                Divider()
+                shortcutRow("Cycle display mode", enabled: $prefs.hotKeyEnabled,
+                            code: $prefs.hotKeyCode, modifiers: $prefs.hotKeyModifiers,
+                            otherCode: prefs.popoverHotKeyCode, otherModifiers: prefs.popoverHotKeyModifiers,
+                            action: .cycleBarMode)
+            }
+        }
+    }
+
+    private func shortcutRow(_ label: String, enabled: Binding<Bool>, code: Binding<Int>,
+                             modifiers: Binding<Int>, otherCode: Int, otherModifiers: Int,
+                             action: HotKeyAction) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            settingsRow(label) {
+                Toggle(label, isOn: enabled).labelsHidden()
+            }
+            if enabled.wrappedValue {
+                ShortcutRecorder(keyCode: code, modifiers: modifiers, isEnabled: true,
+                                 otherKeyCode: otherCode, otherModifiers: otherModifiers)
+                if modifiers.wrappedValue == 0 {
+                    Text("Select the shortcut field, then press your keys.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                } else if !rendersPreview && !hotKeys.isRegistered(action) {
+                    warning("This shortcut is unavailable. Try a different combination.")
+                }
+            }
+        }
+    }
+
+    private var alerts: some View {
+        group {
+            settingsRow("Usage thresholds", detail: "Notify at 80% and 95% of either limit.") {
+                Toggle("Usage thresholds", isOn: $prefs.notificationsEnabled).labelsHidden()
+            }
+            Divider()
+            settingsRow("Weekly forecast", detail: "Notify when the forecast reaches 100%, once per window after 24 hours of readings.") {
+                Toggle("Weekly forecast", isOn: $prefs.weeklyForecastAlerts).labelsHidden()
+            }
+            if let notificationWarning, prefs.notificationsEnabled || prefs.weeklyForecastAlerts {
+                Divider()
+                warning(notificationWarning)
+                Link("Open Notification Settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.notifications")!)
+                    .font(.system(size: 12))
+            }
+        }
+    }
+
+    private var privacy: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            group {
+                settingsRow("Usage checks", detail: "ClawBar sends a small request to Anthropic. It never reads your conversations.") {
+                    EmptyView()
+                }
+                Divider()
+                settingsRow("Credential storage", detail: "Your setup token is kept in macOS Keychain.") {
+                    EmptyView()
+                }
+            }
+            group {
+                settingsRow("Keep a usage log", detail: "Save changes in usage and reset times locally for diagnostics.") {
+                    Toggle("Keep a usage log", isOn: $prefs.writeUsageLog).labelsHidden()
+                }
+                Button("Show in Finder") {
+                    NSWorkspace.shared.selectFile(
+                        UsageLog.directory.appending(path: "usage-log.jsonl").path,
+                        inFileViewerRootedAtPath: UsageLog.directory.path
+                    )
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private var about: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ClawBarMark(size: 46)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(CurrentBuild.displayName).font(.headline)
+                    Text(updater.version).font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            group {
+                Text("ClawBar is an independent utility for tracking your Claude allowance.")
+                Text("Usage readings rely on undocumented Anthropic response headers that can change.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var connectionLabel: String {
+        guard model.hasToken else { return "Not connected" }
+        switch model.state {
+        case .ok: return "Connected"
+        case .needsAuth: return "Reconnect required"
+        case .loading: return "Checking…"
+        case .limited: return "Rate limited"
+        default: return "Usage unavailable"
+        }
+    }
+
+    private var connectionSymbol: String {
+        if !model.hasToken { return "circle" }
+        switch model.state {
+        case .ok: return "checkmark.circle.fill"
+        case .loading: return "clock"
+        default: return "exclamationmark.circle"
+        }
+    }
+
+    private var connectionColor: Color {
+        if !model.hasToken || model.state == .loading { return .secondary }
+        return model.state == .ok ? .green : .orange
+    }
+
+    private func updateNotificationWarning() async {
+        switch await updater.notificationAuthorization() {
+        case .denied: notificationWarning = "ClawBar notifications are turned off in System Settings."
+        case .notDetermined: notificationWarning = "Allow notifications in System Settings to receive alerts."
+        default: notificationWarning = nil
+        }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .font(.system(size: 12))
+            .foregroundStyle(.orange)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func settingsRow<Trailing: View>(
+        _ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if let detail {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            trailing().font(.system(size: 12, weight: .medium))
         }
-      }
-    }.font(.system(size: 14))
-      .frame(maxWidth: .infinity, alignment: .topLeading).padding(24)
-  }
-
-  private var connectionLabel: String {
-    guard model.hasToken else { return "Not connected" }
-    switch model.state {
-    case .ok: return "Connected to Claude"
-    case .needsAuth: return "Reconnect required"
-    case .loading: return "Checking connection…"
-    case .limited: return "Connected · rate limited"
-    default: return "Token stored · usage unavailable"
     }
-  }
 
-  /// Why a shortcut is not working, when it is not.
-  ///
-  /// The two causes need separating. An unbound shortcut also fails to register, and
-  /// reporting that as "another app already owns that combination" accuses something
-  /// innocent of a problem the user has not created yet.
-  @ViewBuilder
-  private func shortcutStatus(enabled: Bool, modifiers: Int, registered: Bool) -> some View {
-    if enabled && modifiers == 0 {
-      Text("Click the button, then press the combination you want.")
-        .font(.system(size: 12)).foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-    } else if enabled && !registered {
-      Label(
-        "Another app already owns that combination — pick a different one.",
-        systemImage: "exclamationmark.triangle.fill"
-      )
-      .font(.system(size: 12)).foregroundStyle(.orange)
-      .fixedSize(horizontal: false, vertical: true)
+    private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10, content: content)
+            .padding(13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
     }
-  }
-
-  private func section<Content: View>(
-    _ title: String,
-    @ViewBuilder content: () -> Content
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-      content()
-    }
-    .padding(12)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
-  }
 }
