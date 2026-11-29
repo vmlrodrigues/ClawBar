@@ -974,24 +974,24 @@ moved by hand. v0.5.2 was the clearest: the DMG reported `0.5.2 (38)` while comm
 | Guard | Catches |
 |---|---|
 | working tree clean | building from uncommitted work |
+| signed bundle records the exact HEAD commit | a different checkout with the same version and build number |
 | `HEAD:VERSION` == built version | the v0.5.2 failure exactly |
 | build number == commit count at HEAD | publishing a stale build |
 | HEAD is on the freshly fetched remote branch | committed but not pushed |
 
 The script also checks the remote for an existing version tag and requires a stapled
 notarisation ticket on the DMG. It verifies the app inside the DMG against the current
-signed release bundle before signing the update.
+signed release bundle before signing the update. The appcast generator requires a new
+release to have a higher build number than every existing entry.
 
 ## 12. Versioning
 
 **`CFBundleShortVersionString` changes only when a release is cut.** It lives in the
 `VERSION` file at the repo root; `Scripts/build.sh` reads it and never invents one.
 
-**`CFBundleVersion` is the git commit count**, derived at build time. Monotonic,
-reproducible from any checkout, and nothing to maintain by hand — which matters because
-Sparkle compares *this*, not the version string, to decide whether an update exists. A
-hand-kept counter is exactly the sort of thing that gets duplicated or skipped, and a
-duplicate silently breaks updates for everyone already on that build.
+**`CFBundleVersion` is the git commit count**, derived at build time. The count grows as
+commits land on the release branch. Sparkle uses it to decide whether an update exists.
+The signed bundle records the source commit because different branches can share a count.
 
 This rule exists because the opposite was done first: the version was bumped on every
 build, producing eight versions of which two were ever published. The number tracked

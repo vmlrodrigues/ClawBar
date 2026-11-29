@@ -61,6 +61,7 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist"; }
 }
 VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"
+SOURCE_REVISION="$(plist ClawBarSourceRevision 2>/dev/null || true)"
 MIN_SYSTEM="$(plist LSMinimumSystemVersion)"
 
 # ---- the built app must correspond to a commit ---------------------------------
@@ -78,6 +79,10 @@ if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]; then
 fi
 
 HEAD_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+if [ "$SOURCE_REVISION" != "$HEAD_COMMIT" ]; then
+    echo "error: the signed bundle was not built from HEAD ($HEAD_COMMIT). Rebuild before publishing." >&2
+    exit 1
+fi
 HEAD_VERSION="$(git -C "$ROOT" show "$HEAD_COMMIT:VERSION" 2>/dev/null | tr -d '[:space:]')"
 if [ "$HEAD_VERSION" != "$VERSION" ]; then
     echo "error: VERSION at HEAD is '$HEAD_VERSION' but the built app says '$VERSION'." >&2

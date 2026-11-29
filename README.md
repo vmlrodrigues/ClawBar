@@ -196,9 +196,8 @@ Releases are Apple Silicon only; `--arch arm64 --arch x86_64` would make it univ
 want that in a fork.
 
 The version comes from the `VERSION` file and changes only when a release is cut; the
-build number is the git commit count, derived automatically. Sparkle compares the build
-number, so it must always increase — deriving it removes any chance of a duplicate, which
-would silently break updates for anyone already on that build.
+build number is the git commit count. Sparkle compares build numbers when choosing an
+update, and the appcast script checks that a new release advances the feed.
 
 A release needs a clean, pushed source commit and an App Store Connect API key. Copy
 `.env.example` to `.env` and follow [the release workflow](DESIGN.md#11-sparkle),

@@ -10,6 +10,8 @@
 	<string>__BUNDLE_ID__</string>
 	<key>ClawBarBuildChannel</key>
 	<string>__BUILD_CHANNEL__</string>
+	<key>ClawBarSourceRevision</key>
+	<string>__SOURCE_REVISION__</string>
 	<key>CFBundleExecutable</key>
 	<string>ClawBar</string>
 	<key>CFBundleIconFile</key>
