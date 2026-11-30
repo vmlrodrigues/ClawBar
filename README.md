@@ -84,29 +84,33 @@ after a full day of readings in that window.
 
 - macOS 14 or later, on **Apple Silicon** — there is no Intel build
 - A Claude **Pro** or **Max** subscription
-- **Claude Code** installed and signed in to your Claude subscription on this Mac
+- **Claude Code CLI** installed and signed in to your Claude subscription in Terminal
 
-Claude Desktop users also need the Claude Code CLI for this connection.
-[Install or sign in to Claude Code](https://code.claude.com/docs/en/overview#get-started).
+Claude Desktop users also need to complete the Terminal sign-in below.
 
 ## Install
 
-1. [**Download ClawBar.dmg**](https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg)
+1. Install the **Claude Code CLI**. [Claude Code installation guide](https://code.claude.com/docs/en/quickstart#step-1-install-claude-code)
+2. Open **Terminal**, run `claude`, and follow the browser prompts to sign in with
+   your Claude subscription. Wait until the Claude Code prompt appears in Terminal.
+   You can close Terminal once sign-in is complete.
+3. [**Download ClawBar.dmg**](https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg)
    and drag it to Applications.
-2. Launch ClawBar and read the Keychain explanation in the setup window.
-3. Click **Connect Claude Code**. If macOS asks for access to **Claude Code-credentials**,
+4. Launch ClawBar, read the Keychain explanation, and click **Connect Claude Code**.
+   If macOS asks for access to **Claude Code-credentials**,
    choose **Always Allow** to let ClawBar reconnect silently on later launches.
 
 ### Upgrading from 0.6.0
 
-The setup window appears on the first launch after upgrading. Your menu bar preferences,
-keyboard shortcuts, and alert settings carry over. ClawBar stops using the old setup token
-and leaves its Keychain entry in place. Usage and reset offers appear after the new
-connection succeeds. If multiple Claude Code profiles are found, setup asks which one
-to use and remembers it. If the sign-in expires while ClawBar is running, the popover
-labels the last verified reset offers with when they were checked. Open Claude Code
-using that profile to renew the sign-in. ClawBar resumes checking with the existing
-Keychain approval. If macOS stops granting access, select **Reconnect…** in the popover.
+ClawBar keeps your menu bar preferences, keyboard shortcuts, and alert settings.
+If this installation already has a saved Claude Code connection and valid Keychain
+approval, it reconnects silently. On a first connection, complete the Terminal sign-in
+above, then connect in ClawBar. The previous setup token stays in Keychain. If setup
+finds multiple Claude Code profiles, it asks which one to use and remembers it.
+
+If the sign-in expires, ClawBar shows when it last checked your reset offers. Run
+`claude` in Terminal using the same profile to renew the sign-in, then refresh ClawBar.
+If macOS stops granting access, select **Reconnect…** in the popover.
 
 ## How it works
 
