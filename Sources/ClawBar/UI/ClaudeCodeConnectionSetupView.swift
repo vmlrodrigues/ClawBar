@@ -12,12 +12,18 @@ struct ClaudeCodeConnectionSetupView: View {
             Text("Connect to Claude Code")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text("ClawBar now uses your Claude Code sign-in to show usage, how many limit resets you have, and when they expire.")
+            Text("ClawBar uses your Claude Code CLI sign-in to show usage, reset counts, and expiry dates.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Set up Claude Code in Terminal")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Install the Claude Code CLI even if you already use Claude Desktop. Run `claude` in Terminal and finish signing in with your Claude subscription before connecting here.")
+                Link("Install the Claude Code CLI", destination: ClaudeCode.setupGuide)
+            }
             Text("**Why Keychain access is needed**")
             Text("Claude Code stores your sign-in in the macOS Keychain. ClawBar reads its access token to check usage and reset offers with Anthropic. The checks are read-only and ClawBar saves no copy of your token.")
                 .foregroundStyle(.secondary)
             Text("After you connect, macOS may ask for access to the “Claude Code-credentials” item for your profile. Choose **Always Allow** to keep the connection after restarting ClawBar.")
-            Link("Install or sign in to Claude Code", destination: ClaudeCode.setupGuide)
             if let error = model.connectionMessage {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
