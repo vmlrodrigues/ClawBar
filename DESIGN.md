@@ -3,32 +3,12 @@
 macOS menu bar app showing Claude subscription usage. Swift + SwiftUI, no dock icon,
 minimal footprint.
 
-Data source: **Route 2** — `POST api.anthropic.com/v1/messages`, reading the
-`anthropic-ratelimit-unified-*` response headers. See VERIFICATION.md for the observed
-header set. Route 1 (`claude.ai/api/oauth/usage`) is unreachable: Cloudflare challenges
-every claude.ai path pre-auth.
+## 1. Subscription usage
 
----
-
-## 1. The constraint that shapes everything
-
-**Every poll is a real inference request, and therefore creates usage.**
-
-There is no free probe — `count_tokens`, `/v1/models`, and 400/404 validation errors all
-return zero rate-limit headers (verified). Only a successful `/v1/messages` call carries
-them.
-
-The consequence is not cost. A minimal Haiku poll is 8 input + 1 output token, and three
-consecutive polls moved utilization by 0.00 at the reported resolution. The consequence is
-**window anchoring**: the 5-hour session window appears to start on first use. A naive
-60s poller would perpetually start and extend 5h windows even when the user is doing
-nothing — the app would manufacture the number it exists to report.
-
-So ClawBar polls on evidence of existing activity, not on a wall clock. This is the
-central design decision, and it also happens to be the single biggest win for CPU and
-battery.
-
----
+ClawBar reads the 5-hour and weekly usage windows, usage credits when supplied, and
+banked reset offers from the same undocumented Anthropic usage response. These are
+read-only checks. [VERIFICATION.md](VERIFICATION.md) records the inference-based
+probe used by 0.6.0 and earlier.
 
 ## 2. Poll policy
 
@@ -54,27 +34,12 @@ for hours. The seed now takes the newest mtime across all of them.
 | Manual refresh | Immediate |
 | Any window ≥ 80% | Floor of 60s regardless of activity |
 
-The idle heartbeat exists because `~/.claude` only reflects Claude **Code**. Usage from
-claude.ai or the desktop app is invisible to the monitor, so a heartbeat keeps the display
-honest. It is a genuine trade-off: it keeps session windows alive.
-
-**It used to be a four-way radio group at the top of Settings, and no longer is.** Answering
-it properly requires knowing that a poll is an inference request and that an inference
-request anchors a 5-hour window — two paragraphs of explanation, at the top of the pane, for
-a decision almost nobody has an opinion about. Five minutes is a reasonable answer for both
-kinds of user: often enough to stay honest for someone who also uses claude.ai or the desktop
-app, rare enough to be negligible for everyone else. Removing it also removes a way for a
-Claude Desktop-only user to switch off the only thing refreshing their display.
-
-The preference is still read, so the capability survives without the clutter:
+The idle heartbeat covers usage from claude.ai and the desktop app, which the local
+activity monitor cannot see. The interval preference is still read from defaults.
 
 ```bash
 defaults write com.victorrodrigues.ClawBar idleBehaviour off   # or five / fifteen / thirty
 ```
-
-`off` is the setting for someone who would rather ClawBar never start a session window on
-their behalf. It is documented rather than discoverable, on the grounds that wanting it
-implies already understanding it — which is exactly what the radio group could not assume.
 
 Timers use `DispatchSourceTimer` with generous leeway (`interval / 4`) so the OS coalesces
 wakeups with other timers. No `Timer.scheduledTimer` on the main runloop. Suspend on
@@ -120,15 +85,13 @@ Sources/ClawBar/
     StatusItemController.swift NSStatusItem ownership, change-gated updates
     BarRendering.swift         snapshot -> segments -> attributed string; symbol cache
   Data/
-    AnthropicUsageClient.swift the one network call
+    ClaudeCodeUsageClient.swift  read-only usage checks and Keychain access
     UsageSnapshot.swift        model, health bands, duration formatting
     PollScheduler.swift        the interval table in §2
     ActivityMonitor.swift      FSEvents on ~/.claude
     ProjectionHistory.swift    weekly projection (§10)
     UsageLog.swift             append-only JSONL diagnostic
     Notifier.swift             threshold alerts with hysteresis
-  Security/
-    TokenStore.swift           Keychain read/write
   Support/
     Preferences.swift          UserDefaults-backed settings
     HotKeyCenter.swift         Carbon global hotkey
@@ -137,15 +100,13 @@ Sources/ClawBar/
   UI/
     PopoverView.swift          the dropdown
     SettingsView.swift
-    OnboardingView.swift       first-run token paste
+    ClaudeCodeConnectionSetupView.swift  first-run and upgrade consent
     ShortcutRecorder.swift
 Resources/Info.plist           LSUIElement = YES
 ```
 
-Concurrency: everything user-facing is `@MainActor`; `AnthropicUsageClient` is a
-stateless enum whose one `async` call hops off automatically. State is
-`ObservableObject` rather than `@Observable` — the popover is rebuilt per open, so the
-finer-grained invalidation `@Observable` buys would not pay for itself here.
+UI state runs on the main actor. Claude Code version checks and Keychain reads use
+dedicated queues. Usage and profile requests are asynchronous.
 
 **Minimum target: macOS 14.** Buys `@Observable`, mature `SMAppService`, and current
 `MenuBarExtra` behaviour.
@@ -298,30 +259,17 @@ Per the verified error shapes:
 
 | State | Bar | Colour | Trigger |
 |---|---|---|---|
-| `ok` | `⟨clock⟩ 7% · 28m` | by severity | 200 with headers |
-| `stale` | same + ` *`, tooltip names the cause and age | by severity | network failure; last good retained |
-| `limited` | same + ` !`, tooltip "showing last known reading" | by severity | 429; back off |
+| `ok` | `⟨clock⟩ 7% · 28m` | by severity | usable response |
 | `loading` | `…` | normal | first poll in flight |
-| `noToken` | `Set up` | warning | first run |
-| `needsAuth` | `auth` | critical | 401 `authentication_error` |
-| `failed` | `—`, tooltip carries the reason | warning | anything else |
+| `noToken` | `Finish setup` | warning | Claude Code access hasn’t been granted |
+| `needsAuth` | `Reconnect` | warning | sign-in or Keychain access needed |
+| `failed` | `—`, tooltip carries the reason | warning | usage check failed |
 
-The degraded states are **words, not symbols**. `⚠︎` and a key glyph were tried first and
-both failed the same test: a lone symbol in a menu bar says something is wrong without
-saying what, and there is no room for a legend. "Set up" and "auth" are each short enough
-to fit and specific enough to act on, and both status items are clickable straight through
-to the thing that fixes them.
+A missing usage window renders `—`. On a temporary failure or HTTP 429, ClawBar
+retains the last good reading, labels cached offers with their last check time, and
+honours Retry-After. Expired offers are removed from the display.
 
-A missing header renders `—`, **never** `0`. Zero is a real and reassuring value; absence
-is not.
-
-**Rate-limited responses:** earlier probes returned no usage headers on 429; that is an
-observation, not a contract. Parse and validate any supplied windows. Otherwise retain
-the last good snapshot with an explicit warning. Honour Retry-After (seconds or HTTP
-date), and back off repeated failures from one minute to thirty minutes. Expired windows
-are labelled as ended; stale and expired readings do not produce projections.
-
-### Model pinning — an accepted risk
+### Historical probe model through 0.6.0
 
 `claude-haiku-4-5-20251001` worked in the latest live check. Earlier attempts with other
 models returned 429, but that does not establish universal model restrictions. The app
@@ -340,7 +288,7 @@ One `WindowRow` per window: bar, percentage, status, reset.
 - **5h** — "Current session", "resets 10:00 pm · in 2h 18m".
 - **7d** — "All models", same treatment. The countdown is safe: comparison against the
   official Usage panel confirmed a fixed weekly window (VERIFICATION.md).
-- **overage** — "Usage credits", hidden when utilization is 0 and status is `allowed`.
+- **Usage credits** appears when Anthropic reports positive extra usage. A reset time appears when supplied.
 
 Naming follows the official UI exactly — Current session / All models / Usage credits — so
 the two never appear to disagree.
@@ -417,49 +365,28 @@ countdown computed at post time, so an hour later it asserts "in 2h 18m" against
 not merely redundant next to a permanently visible menu bar figure — it is wrong, and sitting
 beside the correct number.
 
-So `togglePopover()` calls `removeAllDeliveredNotifications()`. Opening the popover is the
-only deliberate "show me the detail" gesture the app has, which makes it the read receipt.
-The API is per-app, so this cannot reach another app's notifications and needs no filtering —
-which is just as well, since the identifiers are random UUIDs with nothing stable to match.
+Opening the popover removes ClawBar’s delivered notifications and acknowledges pending
+alerts for the reading it shows. The notifier cancels those pending submissions and
+preserves the latch for delivered alerts. Acknowledged thresholds can alert again after
+the same usage drop or window reset that releases the delivery latch.
 
-**It must not touch the latch.** `Notifier`'s `fired` set is what stops a threshold
-re-posting on every poll. Clearing it here would repost the notification moments after
-removing it, and keep doing so. The two are deliberately separate state: one is what
-Notification Centre is showing, the other is what has already been said.
-
-`--test-notifications` asserts the clear at the end of its run, because the alternative is
-opening Notification Centre and counting by eye — which is how a silently broken clear
-survives. It reports INCONCLUSIVE rather than PASS when nothing was delivered to remove.
+The notification diagnostic verifies delivery and removal by request ID, scoped to the
+notifications created by that run.
 
 ---
 
-## 6. Token handling
+## 6. Claude Code connection
 
-The **setup-token** from `claude setup-token`, not the Claude Code keychain entry — that
-one's access token is a ~6 hour lease and would leave the app blind whenever the CLI
-hadn't refreshed recently.
+On upgrade from 0.6.0, the existing app identity preserves the user’s preferences.
+The first launch shows the connection explanation. Only the Connect button permits a
+macOS prompt for the `Claude Code-credentials` item. ClawBar records the connection
+after a successful read from Anthropic. Later reads run with Keychain interaction
+disabled. The prior setup token stays in Keychain for rollback and remains unused by
+the upgraded app.
 
-Stored in the app's own Keychain item, service `com.<owner>.ClawBar`, account
-`setup-token`, `kSecAttrAccessibleWhenUnlocked`. Entered by the user in the app's own
-onboarding window via `SecureField`. Never logged, never written to disk, never included
-in the usage log.
-
-Request shape, minimised against what was verified:
-
-```
-POST https://api.anthropic.com/v1/messages
-Authorization: Bearer <setup-token>      # Bearer only — x-api-key returns 401
-anthropic-version: 2023-06-01
-content-type: application/json
-
-{"model":"claude-haiku-4-5-20251001","max_tokens":1,"messages":[{"role":"user","content":"."}]}
-```
-
-`anthropic-beta: oauth-2025-04-20` is **omitted** — verified unnecessary, and dropping it
-removes one undocumented dependency. The body is a precomputed `static let Data`; no
-encoder runs per poll.
-
----
+ClawBar uses the access token for read-only usage and account checks and saves no
+copy. Claude Code owns sign-in renewal. Projections and alert state are scoped to the
+verified account, so history written before that association is unverified and skipped.
 
 ## 7. Usage log
 
@@ -468,7 +395,7 @@ Append-only JSONL at
 changed**:
 
 ```json
-{"t":1785931200,"u5":0.03,"r5":1785931200,"u7":0.2,"r7":1785956400,"uo":0.0,"claim":"five_hour"}
+{"t":1785931200,"u5":0.03,"r5":1785931200,"u7":0.2,"r7":1785956400,"uo":0.0}
 ```
 
 Rotates at 5 MB. Contains no token and no message content.
@@ -484,11 +411,8 @@ against it would be a lie. Logged resets land a clean `+7.000 days` apart and ut
 drops straight to zero rather than decaying, so it is fixed. The 7d row shows a countdown
 on that basis (VERIFICATION.md).
 
-**ClawBar's own polls do anchor a 5-hour session window.** `r5` advances during periods of
-pure idle heartbeat, so the assumption in §1 is correct and the activity gating is load-
-bearing rather than merely a battery optimisation. The anchoring costs no measurable
-utilisation — the window starts, but reads 0% — which is why the idle heartbeat is offered
-at all rather than removed. Users who care are given the Off switch and the reason.
+**The inference probes used through 0.6.0 anchored a 5-hour session window.** `r5` advances during periods of
+pure idle heartbeat in those builds. The window started at 0% utilisation.
 
 A third use emerged that was not planned: it is the only source of history long enough to
 backtest against, and every calibrated number in §10 — the estimator choice, the 1.5
@@ -821,7 +745,7 @@ the app.
 | `--version` | The exact string Settings shows, version and build |
 | `--projection` | What the popover would show, via the real code path |
 | `--dates` | Every branch of the reset label; only one is reachable at a time |
-| `--test-notifications` | Drives the real `Notifier` through a scripted sequence and asserts |
+| `--test-notifications` | Checks threshold decisions, delivery and removal in Notification Centre |
 | `--test-escape` | Proves `EscapeClosableWindow` closes and a plain `NSWindow` does not |
 | `--test-hotkeys` | Proves two global shortcuts register at once and unregister independently |
 | `--render-menubar <png> [--dark]` | The status item in every mode and severity |
@@ -840,15 +764,10 @@ a build machine does not have and a reviewer should not need to grant. They also
 states real data will not produce on demand: usage cannot be driven to 96% to check a
 colour.
 
-`--test-notifications` drives the real `Notifier` through a scripted sequence of
-utilisations and asserts what fired at each step. Threshold alerts are otherwise
-effectively untestable — you cannot burn to 80% of a weekly window on demand, and waiting
-for it exercises one path, once. The script covers first crossing, the latch, hysteresis
-release, re-firing after release, the higher thresholds, and the window change that clears
-the latches. It also prints live authorisation status, since a denied app fails silently.
-
-Verified end to end: 9/9 assertions, and the four expected alerts confirmed present in
-Notification Centre's own database rather than merely reported as sent.
+`--test-notifications` drives the real `Notifier` through first crossings, latch release,
+and window rollover. It checks acceptance at each step, verifies that its four request IDs
+appear in Notification Centre, and clears those IDs. Missing permission, a failed check or
+incomplete cleanup produces a nonzero exit code.
 
 `--projection` prints what the popover would show, exercising the real code path.
 `--render-popover` draws the popover offscreen, so UI can be checked without Screen

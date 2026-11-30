@@ -20,11 +20,10 @@ struct SettingsView: View {
     static let preferredSize = CGSize(width: 620, height: 472)
 
     @ObservedObject var model: AppModel
-    @ObservedObject var resetConnection: LimitResetConnection
     @ObservedObject var prefs = Preferences.shared
     @ObservedObject var hotKeys = HotKeyCenter.shared
     @ObservedObject var updater: UpdaterController
-    let onReplaceToken: () -> Void
+    let onConnect: () -> Void
     let rendersPreview: Bool
 
     @State private var selected: Pane
@@ -33,13 +32,12 @@ struct SettingsView: View {
     @State private var notificationWarning: String?
     @State private var confirmDisconnect = false
 
-    init(model: AppModel, resetConnection: LimitResetConnection, updater: UpdaterController, initialPane: Pane = .general,
-         rendersPreview: Bool = false, onReplaceToken: @escaping () -> Void) {
+    init(model: AppModel, updater: UpdaterController, initialPane: Pane = .general,
+         rendersPreview: Bool = false, onConnect: @escaping () -> Void) {
         self.model = model
-        self.resetConnection = resetConnection
         self.updater = updater
         self.rendersPreview = rendersPreview
-        self.onReplaceToken = onReplaceToken
+        self.onConnect = onConnect
         _selected = State(initialValue: initialPane)
     }
 
@@ -63,11 +61,11 @@ struct SettingsView: View {
         .task {
             if !rendersPreview { await updateNotificationWarning() }
         }
-        .alert("Remove your Claude token?", isPresented: $confirmDisconnect) {
+        .alert("Disconnect Claude Code?", isPresented: $confirmDisconnect) {
             Button("Cancel", role: .cancel) {}
-            Button("Remove Token", role: .destructive) { model.disconnect() }
+            Button("Disconnect", role: .destructive) { model.disconnect() }
         } message: {
-            Text("ClawBar will disconnect and clear its current readings and projection history. You can reconnect with a token later.")
+            Text("ClawBar will stop checking usage and clear the current readings. Your Claude Code sign-in stays in Keychain.")
         }
     }
 
@@ -143,7 +141,7 @@ struct SettingsView: View {
             }
 
             group {
-                settingsRow("Claude connection", detail: "Uses a Claude Code setup token.") {
+                settingsRow("Claude connection", detail: "Uses your Claude Code sign-in to read usage and reset offers.") {
                     Label {
                         Text(connectionLabel)
                     } icon: {
@@ -151,20 +149,21 @@ struct SettingsView: View {
                             .foregroundStyle(connectionColor)
                     }
                 }
-                Divider()
-                HStack(spacing: 8) {
-                    Button(model.hasToken ? "Replace token…" : "Connect…", action: onReplaceToken)
-                    if model.hasToken {
-                        Button("Remove token…") { confirmDisconnect = true }
+                if model.needsUsageSetup || model.needsReconnect || model.hasConnection {
+                    Divider()
+                    HStack(spacing: 8) {
+                        if model.needsUsageSetup || model.needsReconnect {
+                            Button(model.needsUsageSetup ? "Connect…" : "Reconnect…", action: onConnect)
+                        }
+                        if model.hasConnection {
+                            Button("Disconnect…") { confirmDisconnect = true }
+                        }
                     }
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
+                if let message = model.connectionMessage { warning(message) }
                 Link("Open Claude Usage", destination: ClaudeCode.usagePage)
                     .font(.system(size: 12))
-                if CurrentBuild.isDevelopment {
-                    Divider()
-                    resetOffersSettings
-                }
             }
 
             group {
@@ -186,32 +185,6 @@ struct SettingsView: View {
                             .labelsHidden()
                     }
                 }
-            }
-        }
-    }
-
-    private var resetOffersSettings: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            settingsRow("Show Claude Code reset offers",
-                        detail: "Read reset offers for the Claude Code account signed in on this Mac.") {
-                Toggle("Show Claude Code reset offers", isOn: Binding(
-                    get: { resetConnection.isEnabled },
-                    set: { resetConnection.setEnabled($0) }
-                ))
-                .labelsHidden()
-            }
-            if resetConnection.isEnabled {
-                HStack(spacing: 8) {
-                    Button("Check Now") { resetConnection.refresh() }
-                        .controlSize(.small)
-                    switch resetConnection.status {
-                    case .idle: EmptyView()
-                    case .checking: Text("Checking…").foregroundStyle(.secondary)
-                    case .loaded: Text("Connected").foregroundStyle(.secondary)
-                    case .failed(let message): Text(message).foregroundStyle(.secondary)
-                    }
-                }
-                .font(.system(size: 12))
             }
         }
     }
@@ -306,11 +279,11 @@ struct SettingsView: View {
     private var privacy: some View {
         VStack(alignment: .leading, spacing: 14) {
             group {
-                settingsRow("Usage checks", detail: "ClawBar sends a small request to Anthropic. It never reads your conversations.") {
+                settingsRow("Usage checks", detail: "ClawBar sends read-only requests to Anthropic for usage and reset offers.") {
                     EmptyView()
                 }
                 Divider()
-                settingsRow("Credential storage", detail: "Your setup token is kept in macOS Keychain.") {
+                settingsRow("Credential storage", detail: "The sign-in stays in Claude Code’s macOS Keychain entry. ClawBar saves no copy.") {
                     EmptyView()
                 }
             }
@@ -340,17 +313,18 @@ struct SettingsView: View {
             }
             group {
                 Text("ClawBar is an independent utility for tracking your Claude allowance.")
-                Text("Usage readings rely on undocumented Anthropic response headers that can change.")
+                Text("Usage readings rely on an undocumented Anthropic endpoint that can change.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
         }
     }
 
     private var connectionLabel: String {
-        guard model.hasToken else { return "Not connected" }
+        if model.waitingForKeychainAccess { return "Waiting for Keychain" }
+        if model.state == .needsAuth { return "Reconnect required" }
+        guard model.hasConnection else { return "Not connected" }
         switch model.state {
         case .ok: return "Connected"
-        case .needsAuth: return "Reconnect required"
         case .loading: return "Checking…"
         case .limited: return "Rate limited"
         default: return "Usage unavailable"
@@ -358,7 +332,7 @@ struct SettingsView: View {
     }
 
     private var connectionSymbol: String {
-        if !model.hasToken { return "circle" }
+        if !model.hasConnection { return "circle" }
         switch model.state {
         case .ok: return "checkmark.circle.fill"
         case .loading: return "clock"
@@ -367,7 +341,7 @@ struct SettingsView: View {
     }
 
     private var connectionColor: Color {
-        if !model.hasToken || model.state == .loading { return .secondary }
+        if !model.hasConnection || model.state == .loading { return .secondary }
         return model.state == .ok ? .green : .orange
     }
 

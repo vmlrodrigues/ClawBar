@@ -54,8 +54,9 @@ final class ProjectionHistory {
     /// so it widens honestly the further ahead it is guessing.
     private static let errorPointsPerDay = 1.5
 
-    init(directory: URL = UsageLog.directory) {
-        url = directory.appending(path: "projection-history.json")
+    init(directory: URL = UsageLog.directory, accountKey: String? = nil) {
+        let filename = accountKey.map { "projection-history-\($0).json" } ?? "projection-history.json"
+        url = directory.appending(path: filename)
         try? FileManager.default.createDirectory(at: directory,
                                                  withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: url),

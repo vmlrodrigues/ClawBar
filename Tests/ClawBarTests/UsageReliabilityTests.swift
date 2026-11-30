@@ -3,6 +3,16 @@ import XCTest
 @testable import ClawBar
 
 final class UsageReliabilityTests: XCTestCase {
+    func testLastCheckedDistinguishesTheSameWeekdayTwoWeeksApart() throws {
+        let calendar = Calendar.current
+        let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 13)))
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
+        let twoWeeksEarlier = try XCTUnwrap(calendar.date(byAdding: .day, value: -14, to: yesterday))
+        let olderLabel = resetDescription(twoWeeksEarlier, relativeTo: today)
+        XCTAssertNotEqual(resetDescription(yesterday, relativeTo: today), olderLabel)
+        XCTAssertTrue(olderLabel.contains(clockTime(twoWeeksEarlier)))
+    }
+
     func testBuildChannelsFailClosed() {
         XCTAssertEqual(BuildChannel(plistValue: nil), .development)
         XCTAssertEqual(BuildChannel(plistValue: "unknown"), .development)
@@ -11,31 +21,27 @@ final class UsageReliabilityTests: XCTestCase {
     }
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func response(_ status: Int = 200, edits: [String: String] = [:], missing: [String] = []) -> HTTPURLResponse {
-        var headers = [
-            "anthropic-ratelimit-unified-5h-utilization": "0.29",
-            "anthropic-ratelimit-unified-5h-reset": String(now.addingTimeInterval(3600).timeIntervalSince1970),
-            "anthropic-ratelimit-unified-7d-utilization": "0.47",
-            "anthropic-ratelimit-unified-7d-reset": String(now.addingTimeInterval(86400).timeIntervalSince1970)
-        ]
-        headers.merge(edits) { _, new in new }
-        for key in missing { headers.removeValue(forKey: key) }
-        return HTTPURLResponse(url: URL(string: "https://api.anthropic.com/v1/messages")!,
-                               statusCode: status, httpVersion: nil, headerFields: headers)!
+    private func response(session: String = "29", weekly: String = "47",
+                          sessionReset: Date? = nil, weeklyReset: Date? = nil) -> Data {
+        let formatter = ISO8601DateFormatter()
+        let s = formatter.string(from: sessionReset ?? now.addingTimeInterval(3600))
+        let w = formatter.string(from: weeklyReset ?? now.addingTimeInterval(86400))
+        let body = """
+            {"five_hour":{"utilization":\(session),"resets_at":"\(s)"},
+             "seven_day":{"utilization":\(weekly),"resets_at":"\(w)"}}
+            """
+        return Data(body.utf8)
     }
 
     func testValidReadingAndRounding() throws {
-        let snapshot = try AnthropicUsageClient.decode(response(), now: now)
+        let snapshot = try ClaudeCodeUsageClient.decode(response(), now: now).snapshot
         XCTAssertEqual(snapshot.session?.percent, 29)
         XCTAssertEqual(snapshot.weekly?.percent, 47)
-        XCTAssertNil(snapshot.overage)
+        XCTAssertNil(snapshot.credits)
     }
 
     @MainActor func testMenuBarKeepsWindowSymbolsAndShowsOneDevelopmentBadge() throws {
-        let snapshot = try AnthropicUsageClient.decode(response(edits: [
-            "anthropic-ratelimit-unified-5h-utilization": "0.82",
-            "anthropic-ratelimit-unified-7d-utilization": "0.96"
-        ]), now: now)
+        let snapshot = try ClaudeCodeUsageClient.decode(response(session: "82", weekly: "96"), now: now).snapshot
         let badge = try XCTUnwrap(SymbolCache.image("wrench.fill", health: .normal))
         let clock = try XCTUnwrap(SymbolCache.image("clock", health: .warning))
         let calendar = try XCTUnwrap(SymbolCache.image("calendar", health: .critical))
@@ -66,46 +72,31 @@ final class UsageReliabilityTests: XCTestCase {
         check(weeklyOnly, mode: .both, readings: ["96%"], icons: [calendar])
     }
 
-    func testPartialReadingsAndMalformedHeaders() throws {
-        let noSession = ["anthropic-ratelimit-unified-5h-utilization", "anthropic-ratelimit-unified-5h-reset"]
-        let weeklyOnly = try AnthropicUsageClient.decode(response(missing: noSession), now: now)
+    func testPartialReadingsAndMalformedWindows() throws {
+        let weeklyOnly = try ClaudeCodeUsageClient.decode(response(session: "null"), now: now).snapshot
         XCTAssertNil(weeklyOnly.session)
         XCTAssertEqual(weeklyOnly.weekly?.percent, 47)
         for mode in BarMode.allCases {
             let segments = barSegments(weeklyOnly, mode: mode, format: .percent, now: now)
             XCTAssertEqual(segments.map(\.text), ["47%"])
         }
-        XCTAssertThrowsError(try AnthropicUsageClient.decode(response(
-            missing: noSession + ["anthropic-ratelimit-unified-7d-utilization"]), now: now))
-        for value in ["nan", "inf", "-0.5", "1e300", "1.1", "unknown"] {
-            let partial = try AnthropicUsageClient.decode(response(edits: ["anthropic-ratelimit-unified-5h-utilization": value]), now: now)
+        XCTAssertThrowsError(try ClaudeCodeUsageClient.decode(response(session: "null", weekly: "null"), now: now))
+        for value in ["-0.5", "1e300", "101", #""unknown""#] {
+            let partial = try ClaudeCodeUsageClient.decode(response(session: value), now: now).snapshot
             XCTAssertNil(partial.session, value)
             XCTAssertNotNil(partial.weekly)
         }
-        for value in ["nan", "inf", "0", "-1", "1e300", String(now.timeIntervalSince1970)] {
-            let partial = try AnthropicUsageClient.decode(response(edits: ["anthropic-ratelimit-unified-7d-reset": value]), now: now)
-            XCTAssertNil(partial.weekly, value)
-            XCTAssertNotNil(partial.session)
-        }
+        let ended = try ClaudeCodeUsageClient.decode(response(weeklyReset: now), now: now).snapshot
+        XCTAssertNil(ended.weekly)
+        XCTAssertNotNil(ended.session)
     }
 
-    func testLimitedResponseRetainsOnlyValidatedReadings() {
-        do {
-            _ = try AnthropicUsageClient.decode(response(429, edits: ["Retry-After": "600"]), now: now)
-            XCTFail("Expected rate limit")
-        } catch let error as FetchError {
-            XCTAssertEqual(error.kind, .limited)
-            XCTAssertEqual(error.snapshot?.weekly?.percent, 47)
-            XCTAssertEqual(error.retryAt, now.addingTimeInterval(600))
-        } catch { XCTFail("Unexpected error") }
-        do {
-            _ = try AnthropicUsageClient.decode(response(429, missing: ["anthropic-ratelimit-unified-5h-reset",
-                                                                       "anthropic-ratelimit-unified-7d-reset"]), now: now)
-            XCTFail("Expected rate limit")
-        } catch let error as FetchError {
-            XCTAssertEqual(error.kind, .limited)
-            XCTAssertNil(error.snapshot)
-        } catch { XCTFail("Unexpected error") }
+    func testRateLimitedResponsePreservesServerDeadline() {
+        XCTAssertThrowsError(try ClaudeCodeUsageClient.decode(response(), statusCode: 429, retryAfter: "600", now: now)) {
+            let error = $0 as? FetchError
+            XCTAssertEqual(error?.kind, .limited)
+            XCTAssertEqual(error?.retryAt, self.now.addingTimeInterval(600))
+        }
     }
 
     @MainActor func testPollKeepsEarlierDeadlineUnlessServerBackoffChanges() {
@@ -135,8 +126,7 @@ final class UsageReliabilityTests: XCTestCase {
 
         @discardableResult func record(_ hours: Double, _ used: Double, reset: Date) -> Snapshot {
             let window = UsageWindow(utilization: used, resetsAt: reset, status: "allowed")
-            let snapshot = Snapshot(session: nil, weekly: window, overage: nil, representative: "",
-                                    fallbackPercentage: nil, fetchedAt: now.addingTimeInterval(hours * 3600))
+            let snapshot = Snapshot(session: nil, weekly: window, fetchedAt: now.addingTimeInterval(hours * 3600))
             history.record(snapshot)
             return snapshot
         }
@@ -171,13 +161,13 @@ final class UsageReliabilityTests: XCTestCase {
     }
 
     func testRetryDateFormatsAndAuthFailure() {
-        let date = AnthropicUsageClient.retryDate("Wed, 15 Jan 2031 12:00:00 GMT", now: now)
+        let date = ClaudeCodeUsageClient.retryDate("Wed, 15 Jan 2031 12:00:00 GMT", now: now)
         XCTAssertNotNil(date)
-        XCTAssertNil(AnthropicUsageClient.retryDate("nan", now: now))
-        XCTAssertNil(AnthropicUsageClient.retryDate("-5", now: now))
-        for code in [401, 403] {
-            XCTAssertThrowsError(try AnthropicUsageClient.decode(response(code), now: now)) { error in
-                XCTAssertEqual((error as? FetchError)?.kind, .auth)
+        XCTAssertNil(ClaudeCodeUsageClient.retryDate("nan", now: now))
+        XCTAssertNil(ClaudeCodeUsageClient.retryDate("-5", now: now))
+        for (code, expected) in [(401, FetchError.Kind.expired), (403, .auth)] {
+            XCTAssertThrowsError(try ClaudeCodeUsageClient.decode(response(), statusCode: code, now: now)) { error in
+                XCTAssertEqual((error as? FetchError)?.kind, expected)
             }
         }
     }
@@ -189,7 +179,7 @@ final class UsageReliabilityTests: XCTestCase {
         let reset = now.addingTimeInterval(7 * 86400)
         func reading(_ time: Date, _ usage: Double) -> Snapshot {
             Snapshot(session: nil, weekly: UsageWindow(utilization: usage, resetsAt: reset, status: "allowed"),
-                     overage: nil, representative: "", fallbackPercentage: nil, fetchedAt: time)
+                     fetchedAt: time)
         }
         history.record(reading(now, 0))
         let observedAt = now.addingTimeInterval(86400)

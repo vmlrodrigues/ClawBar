@@ -8,11 +8,8 @@ struct UsageWindow: Equatable {
 
     /// Rounded, not truncated.
     ///
-    /// The header carries exactly two decimal places, so `utilization * 100` is always
-    /// meant to be a whole number — but IEEE 754 does not always land on or above it.
-    /// `0.29 * 100` is 28.999999999999996, and `Int()` turns that into 28. Three values
-    /// in a hundred (0.29, 0.57, 0.58) read a point low that way. Rounding recovers the
-    /// integer the server actually sent.
+    /// `0.29 * 100` can land below 29 in floating-point arithmetic. Round to the
+    /// nearest whole percentage for display.
     ///
     /// Readings have been observed at whole-percentage precision. Differences from
     /// Claude's UI may reflect precision or timing; server-side flooring is unverified.
@@ -22,10 +19,24 @@ struct UsageWindow: Equatable {
 struct Snapshot: Equatable {
     var session: UsageWindow?
     var weekly: UsageWindow?
-    var overage: UsageWindow?
-    var representative: String
-    var fallbackPercentage: Double?
+    var credits: UsageCredits? = nil
     var fetchedAt: Date
+}
+
+enum UsageMeter: Hashable {
+    case session, weekly
+
+    var keyPath: WritableKeyPath<Snapshot, UsageWindow?> {
+        switch self {
+        case .session: return \.session
+        case .weekly: return \.weekly
+        }
+    }
+}
+
+struct UsageCredits: Equatable {
+    let utilization: Double
+    let resetsAt: Date?
 }
 
 enum Health {
@@ -66,7 +77,7 @@ enum LoadState: Equatable {
     case loading
     case ok
     case stale(String)   // last good snapshot retained; message explains why
-    case limited         // 429 — use valid response headers when available, otherwise cache
+    case limited         // 429 — retain the last successful reading
     case needsAuth
     case failed(String)
 }
@@ -118,8 +129,10 @@ func resetDescription(_ date: Date, relativeTo now: Date = Date()) -> String {
     // month, and it cannot produce the shapes some locales need at all — ja_JP wants
     // 8月16日(日), which is not a reordering of these fields but a different construction.
     // A template names the fields wanted and lets the locale decide the rest.
-    formatter.dateFormat = DateFormatter.dateFormat(
-        fromTemplate: days < 7 ? "EEE" : "EEEdMMM", options: 0, locale: .current)
+    let near = (-6...6).contains(days)
+    let includesYear = !calendar.isDate(date, equalTo: now, toGranularity: .year)
+    let dateTemplate = near ? "EEE" : (includesYear ? "EEEdMMMy" : "EEEdMMM")
+    formatter.dateFormat = DateFormatter.dateFormat(fromTemplate: dateTemplate, options: 0, locale: .current)
     return "\(formatter.string(from: date)) \(time)"
 }
 

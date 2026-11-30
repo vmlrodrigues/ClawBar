@@ -22,7 +22,6 @@ final class EscapeClosableWindow: NSWindow {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = AppModel()
-    private let resetConnection = LimitResetConnection()
     private let updater = UpdaterController()
     private var statusItem: StatusItemController!
     private var scheduler: PollScheduler!
@@ -30,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popover: NSPopover?
     private var pendingPopoverTeardown: DispatchWorkItem?
     private var onboardingWindow: NSWindow?
+    private var onboardingTask: Task<Void, Never>?
     private var settingsWindow: NSWindow?
     private var displayTimer: DispatchSourceTimer?
     private var debugSignalSource: DispatchSourceSignal?
@@ -38,7 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        TokenStore.prepareDevelopmentToken()
         installMainMenu()
 
         statusItem = StatusItemController(model: model)
@@ -47,10 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scheduler = PollScheduler { [weak self] in await self?.model.refresh() }
         scheduler.worstPercent = { [weak self] in self?.model.worstPercent ?? 0 }
         scheduler.retryAt = { [weak self] in self?.model.retryAt }
-        scheduler.canPoll = { [weak self] in
-            guard let self else { return false }
-            return self.model.state != .needsAuth && self.model.state != .noToken && self.model.hasToken
-        }
+        scheduler.canPoll = { [weak self] in self?.model.canPoll ?? false }
         if ProcessInfo.processInfo.environment["CLAWBAR_DEBUG"] == "1" {
             scheduler.onPoll = { interval in
                 let stamp = DateFormatter()
@@ -94,17 +90,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerAppearanceChanges()
         startDisplayTicker()
         installDebugSignalHandler()
-        model.notifier.requestAuthorization()
         statusItem.update()
 
         let opensSettings = CurrentBuild.isDevelopment && CommandLine.arguments.contains("--show-settings")
-        if model.hasToken {
-            Task {
-                await model.refresh()
-                scheduler.reschedule()
-            }
-        } else if !opensSettings {
+        if model.needsUsageSetup || (CurrentBuild.isDevelopment && CommandLine.arguments.contains("--show-usage-setup")) {
             showOnboarding()
+        }
+        if !model.needsUsageSetup { model.notifier.requestAuthorization() }
+        Task {
+            await model.refresh()
+            if ProcessInfo.processInfo.environment["CLAWBAR_DEBUG"] == "1" {
+                let result = "ClawBar: startup refresh usage=\(model.state == .ok) resetOffers=\(model.resetOffers != nil)\n"
+                FileHandle.standardError.write(Data(result.utf8))
+            }
         }
         if opensSettings { showSettings() }
     }
@@ -217,27 +215,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Start without highlighting a control. Tab can still enter the key-view loop.
             window.makeFirstResponder(nil)
         }
-        Task { await model.refresh() }   // always fresh on open
-
-        // Opening the popover is reading the alert, so anything still sitting in
-        // Notification Centre has done its job. It has also stopped being true: the body
-        // embeds a countdown computed when it fired, so an hour later it claims "in 2h 18m"
-        // against a real 1h 18m, and the title's percentage is equally frozen. A menu bar
-        // app whose whole point is a permanently visible number should not leave a stale
-        // copy of it lying about.
-        //
-        // Scoped to this app by the API — it cannot touch another app's notifications.
-        //
-        // Deliberately does NOT clear Notifier's latch. That latch is what stops a
-        // threshold re-firing on every poll; resetting it here would repost the very
-        // notification just cleared, seconds later, forever.
+        // The popover acknowledges alerts covered by the reading it displays.
+        model.notifier.acknowledgeAlerts(in: model.snapshot, weeklyProjection: model.weeklyProjection)
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        Task { await model.refresh() }
     }
 
     private func makePopover() -> NSPopover {
         let view = PopoverView(
             model: model,
-            resetConnection: resetConnection,
             openSettings: { [weak self] in
                 self?.popover?.performClose(nil)
                 self?.showSettings()
@@ -268,23 +254,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             raise(existing)
             return
         }
-        let view = OnboardingView(
-            onStored: { [weak self] in
-                self?.closeOnboarding()
-                Task { @MainActor in
-                    await self?.model.tokenChanged()
-                    self?.scheduler.reschedule()
-                }
-            },
-            onCancel: { [weak self] in self?.closeOnboarding() }
-        )
-        onboardingWindow = presentWindow(title: "Connect \(CurrentBuild.displayName)",
-                                         content: NSHostingController(rootView: view))
+        let view = ClaudeCodeConnectionSetupView(model: model, onConnect: { [weak self] profile in
+            self?.connectFromOnboarding(profile)
+        })
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = [.preferredContentSize]
+        onboardingWindow = presentWindow(title: "\(CurrentBuild.displayName) Setup", content: host)
     }
 
-    private func closeOnboarding() {
-        onboardingWindow?.close()
-        onboardingWindow = nil
+    private func connectFromOnboarding(_ profile: ClaudeCodeUsageClient.Profile?) {
+        guard let window = onboardingWindow, onboardingTask == nil else { return }
+        onboardingTask = Task { [weak self, weak window] in
+            guard let self, let window, self.onboardingWindow === window, !Task.isCancelled else { return }
+            let connected = await self.model.connectClaudeCode(profile: profile)
+            guard !Task.isCancelled, self.onboardingWindow === window else { return }
+            self.onboardingTask = nil
+            if connected {
+                window.close()
+                self.model.notifier.requestAuthorization()
+            }
+        }
     }
 
     private func showSettings() {
@@ -292,7 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             raise(existing)
             return
         }
-        let view = SettingsView(model: model, resetConnection: resetConnection, updater: updater, onReplaceToken: { [weak self] in
+        let view = SettingsView(model: model, updater: updater, onConnect: { [weak self] in
             self?.settingsWindow?.close()
             self?.settingsWindow = nil
             self?.showOnboarding()
@@ -585,7 +574,11 @@ extension AppDelegate: NSWindowDelegate {
     /// NSHostingController and SwiftUI view graph it owns.
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow else { return }
-        if closing === onboardingWindow { onboardingWindow = nil }
+        if closing === onboardingWindow {
+            onboardingTask?.cancel()
+            onboardingTask = nil
+            onboardingWindow = nil
+        }
         if closing === settingsWindow { settingsWindow = nil }
     }
 }
