@@ -6,7 +6,9 @@
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/vmlrodrigues/ClawBar?label=latest)](https://github.com/vmlrodrigues/ClawBar/releases/latest)
 
-[![Download for Mac](https://img.shields.io/badge/Download_for_Mac-007AFF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg)
+<p align="center">
+  <a href="https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg"><img alt="Download ClawBar for Mac" src="https://img.shields.io/badge/Download_for_Mac-007AFF?style=for-the-badge&amp;logo=apple&amp;logoColor=white"></a>
+</p>
 
 Your Claude subscription usage in the menu bar — the **5-hour session window** and the
 **weekly limit**, with reset countdowns, a projection of where the week is heading, and
