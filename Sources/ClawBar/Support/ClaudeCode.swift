@@ -3,7 +3,7 @@ import Foundation
 /// Locates Claude Code when ClawBar is launched from the menu bar or at login.
 enum ClaudeCode {
     static let usagePage = URL(string: "https://claude.ai/settings/usage")!
-    static let setupGuide = URL(string: "https://code.claude.com/docs/en/overview#get-started")!
+    static let setupGuide = URL(string: "https://code.claude.com/docs/en/quickstart#step-1-install-claude-code")!
 
     /// PATH is near-useless from a GUI app — it inherits launchd's, not the shell's — so
     /// the known install locations are probed directly.

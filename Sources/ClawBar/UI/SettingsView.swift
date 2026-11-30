@@ -141,7 +141,7 @@ struct SettingsView: View {
             }
 
             group {
-                settingsRow("Claude connection", detail: "Uses your Claude Code sign-in to read usage and reset offers.") {
+                settingsRow("Claude connection", detail: "Uses the Claude Code CLI sign-in from Terminal to read usage and reset offers.") {
                     Label {
                         Text(connectionLabel)
                     } icon: {

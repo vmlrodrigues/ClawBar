@@ -261,7 +261,7 @@ enum ClaudeCodeUsageClient {
     static func fetch(allowInteraction: Bool = false, service: String? = nil) async throws -> Reading {
         guard let version = await versions.resolve(recheck: allowInteraction) else {
             let message = ClaudeCode.installedPath == nil
-                ? "Install Claude Code and sign in, then connect again."
+                ? "Install the Claude Code CLI, then run claude in Terminal and finish signing in before connecting."
                 : "ClawBar couldn’t check the Claude Code version. Try connecting again."
             throw FetchError(kind: .auth, message: message)
         }
@@ -390,7 +390,7 @@ enum ClaudeCodeUsageClient {
                                                                 options: .regularExpression) != nil
         }
         guard !matches.isEmpty else {
-            throw FetchError(kind: .chooseProfile, message: "No Claude Code sign-in was found for this profile. Sign in or choose the profile folder you use.")
+            throw FetchError(kind: .chooseProfile, message: "No sign-in was found for this Claude Code profile. Run claude in Terminal to sign in, or choose the profile folder you use.")
         }
         guard matches.count == 1 else {
             let message = Set(matches).count == 1
@@ -431,7 +431,7 @@ enum ClaudeCodeUsageClient {
         try checkCancellation()
         let (status, item) = copyCredential(query as CFDictionary, allowInteraction: allowInteraction)
         if status == errSecItemNotFound {
-            throw FetchError(kind: .auth, message: "Sign in to Claude Code on this Mac, then try again.")
+            throw FetchError(kind: .auth, message: "Run claude in Terminal and finish signing in before connecting.")
         }
         if isAccessError(status) {
             throw KeychainAccessError()
