@@ -42,13 +42,17 @@ final class StatusItemController {
             button.toolTip = tooltip
         }
 
+        if model.needsUsageSetup {
+            plain("Finish setup", .warning, tooltip: "Click to finish setting up ClawBar usage")
+            return
+        }
         switch model.state {
         case .noToken:
             plain("Set up", .warning, tooltip: "ClawBar needs a token — click to connect")
         case .loading:
             plain("…", .normal, tooltip: nil)
         case .needsAuth:
-            plain("auth", .critical, tooltip: "Token rejected — click to re-authenticate")
+            plain("Reconnect", .warning, tooltip: model.connectionMessage ?? "Reconnect Claude Code")
         case .failed(let why):
             plain("—", .warning, tooltip: why)
 
@@ -68,6 +72,10 @@ final class StatusItemController {
             if expired || Date().timeIntervalSince(snapshot.fetchedAt) > 300 {
                 suffix = " *"
                 tooltip = expired ? "Window ended — awaiting a new reading" : "Usage reading is over five minutes old"
+            }
+            if model.hasCachedUsage {
+                suffix = " *"
+                tooltip = "Showing the last known usage for a window missing from the latest reading"
             }
             if case .stale(let why) = model.state {
                 suffix = " *"

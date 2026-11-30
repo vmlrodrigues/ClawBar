@@ -15,15 +15,16 @@ final class Finished: @unchecked Sendable {
 @main
 enum ClawBarMain {
     static func main() {
-        // `--render-onboarding` draws the first-run window. Pair with
-        // CLAWBAR_FAKE_NO_CLAUDE=1 to see the branch for someone who only uses Claude
-        // Desktop, which is otherwise unreachable on a development machine.
+        let args = CommandLine.arguments
+        // A running Claude Code session may still call the old Dev status-line command.
+        if args.dropFirst().first == "--publish-claude-code-usage" { return }
+        // Draw the connection screen from the signed bundle without requesting Keychain access.
         if let i = CommandLine.arguments.firstIndex(of: "--render-onboarding") {
             let path = i + 1 < CommandLine.arguments.count
                 ? CommandLine.arguments[i + 1] : "/tmp/clawbar-onboarding.png"
             MainActor.assumeIsolated {
                 let renderer = ImageRenderer(
-                    content: OnboardingView(onStored: {}, onCancel: {})
+                    content: ClaudeCodeConnectionSetupView(model: .preview(snapshot: nil, state: .noToken), onConnect: { _ in })
                         .environment(\.colorScheme, .dark)
                         .background(Color.black)
                 )
@@ -107,8 +108,8 @@ enum ClawBarMain {
                                       styleMask: [.borderless], backing: .buffered, defer: false)
                 window.appearance = NSAppearance(named: args.contains("--dark") ? .darkAqua : .aqua)
                 let body = SettingsView(model: .preview(snapshot: nil, state: .ok),
-                                        resetConnection: LimitResetConnection(), updater: UpdaterController(),
-                                        initialPane: pane, rendersPreview: true, onReplaceToken: {})
+                                        updater: UpdaterController(),
+                                        initialPane: pane, rendersPreview: true, onConnect: {})
                     .background(Color(nsColor: .windowBackgroundColor))
                 let host = NSHostingView(rootView: body)
                 window.contentView = host
@@ -189,8 +190,10 @@ enum ClawBarMain {
         // re-fire, higher thresholds, and the window reset that clears the latches.
         if CommandLine.arguments.contains("--test-notifications") {
             let done = Finished()
+            var exitStatus: Int32 = 1
             Task { @MainActor in
                 let notifier = Notifier()
+                let credential = ClaudeCodeUsageClient.CredentialIdentity(service: "notification-test", accessToken: "fixture")
                 let status = await notifier.authorizationStatus()
                 let name: String
                 switch status {
@@ -202,6 +205,11 @@ enum ClawBarMain {
                 @unknown default:    name = "unknown"
                 }
                 print("authorisation: \(name)\n")
+                guard status == .authorized || status == .provisional else {
+                    print("FAIL — live notification delivery requires macOS permission")
+                    done.flag = true
+                    return
+                }
 
                 let weekA = Date().addingTimeInterval(3 * 86_400)
                 let weekB = Date().addingTimeInterval(10 * 86_400)   // a different window
@@ -218,57 +226,48 @@ enum ClawBarMain {
                 ]
 
                 var failures = 0
+                var acceptedIDs: Set<String> = []
                 for (percent, reset, expected, why) in script {
                     let snapshot = Snapshot(
                         session: nil,
                         weekly: UsageWindow(utilization: Double(percent) / 100,
                                             resetsAt: reset, status: "allowed"),
-                        overage: nil, representative: "", fallbackPercentage: nil,
                         fetchedAt: Date())
-                    let fired = notifier.evaluate(snapshot)
-                    let ok = fired == expected
+                    let attempts = notifier.evaluate(snapshot, credential: credential)
+                    let accepted = await notifier.waitForThresholdDelivery()
+                    acceptedIDs.formUnion(accepted)
+                    let ok = attempts == expected && accepted.count == expected.count
                     if !ok { failures += 1 }
-                    print(String(format: "  %@ %3d%%  fired %-14@ expected %-14@ %@",
-                                 ok ? "PASS" : "FAIL", percent,
-                                 (fired.isEmpty ? "—" : fired.joined(separator: ",")) as NSString,
-                                 (expected.isEmpty ? "—" : expected.joined(separator: ",")) as NSString,
-                                 why as NSString))
+                    let attempted = attempts.joined(separator: ", ")
+                    let wanted = expected.joined(separator: ", ")
+                    print("  \(ok ? "PASS" : "FAIL") \(percent)% · attempted [\(attempted)] · accepted \(accepted.count) · expected [\(wanted)] · \(why)")
                 }
                 print("\n\(script.count - failures)/\(script.count) passed")
-                if status == .authorized {
-                    print("4 notifications should have appeared in Notification Centre.")
-
-                    // Exercise the clear that opening the popover performs. Worth asserting
-                    // rather than assuming: the alternative is opening Notification Centre
-                    // and counting by eye, which is how a silently broken clear survives.
-                    // Poll rather than sleep a fixed interval. Delivery is asynchronous and
-                    // not quick: a flat 700ms caught one of four notifications on the first
-                    // run and none on the next two, so the check reported INCONCLUSIVE and
-                    // asserted nothing. A test that usually declines to test is not a gate.
-                    let centre = UNUserNotificationCenter.current()
-                    var before = 0
-                    for _ in 0..<25 {                       // up to ~5s
-                        before = await centre.deliveredNotifications().count
-                        if before > 0 { break }
-                        try? await Task.sleep(nanoseconds: 200_000_000)
+                let center = UNUserNotificationCenter.current()
+                let testIDs = acceptedIDs
+                func deliveredCount(waitingFor expected: Int) async -> Int {
+                    var count = 0
+                    for _ in 0..<50 {
+                        let delivered = await center.deliveredNotifications()
+                        count = delivered.lazy.filter { testIDs.contains($0.request.identifier) }.count
+                        if count == expected { break }
+                        try? await Task.sleep(for: .milliseconds(200))
                     }
-                    centre.removeAllDeliveredNotifications()
-                    var after = before
-                    for _ in 0..<15 {                       // removal is async too
-                        after = await centre.deliveredNotifications().count
-                        if after == 0 { break }
-                        try? await Task.sleep(nanoseconds: 200_000_000)
-                    }
-                    print("\ndelivered before clear: \(before)   after: \(after)")
-                    print(before > 0 && after == 0
-                          ? "PASS — opening the popover clears them"
-                          : (before == 0 ? "INCONCLUSIVE — nothing was delivered to clear"
-                                         : "FAIL — \(after) still present"))
+                    return count
                 }
+
+                let before = await deliveredCount(waitingFor: testIDs.count)
+                center.removePendingNotificationRequests(withIdentifiers: Array(testIDs))
+                center.removeDeliveredNotifications(withIdentifiers: Array(testIDs))
+                let after = await deliveredCount(waitingFor: 0)
+                let expectedDeliveries = script.reduce(0) { $0 + $1.2.count }
+                let deliveredAndCleared = before == expectedDeliveries && after == 0
+                print("\(deliveredAndCleared ? "PASS" : "FAIL") — test notifications delivered \(before)/\(expectedDeliveries), remaining \(after)")
+                exitStatus = failures == 0 && deliveredAndCleared ? 0 : 1
                 done.flag = true
             }
             while !done.flag { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-            exit(0)
+            exit(exitStatus)
         }
 
         // `--render-bands` draws the health bands at their boundaries, so the colour
@@ -277,7 +276,6 @@ enum ClawBarMain {
             let path = i + 1 < CommandLine.arguments.count
                 ? CommandLine.arguments[i + 1] : "/tmp/clawbar-bands.png"
             MainActor.assumeIsolated {
-                let reset = Date().addingTimeInterval(3 * 3600)
                 let points: [(Int, String)] = [
                     (51, "normal — was orange before 0.5.0"),
                     (79, "normal — last point"),
@@ -294,8 +292,7 @@ enum ClawBarMain {
                                 .foregroundStyle(.tint)
                             WindowRow(title: "Current session",
                                       subtitle: "resets 22:30 · in 3h",
-                                      window: UsageWindow(utilization: Double(percent) / 100,
-                                                          resetsAt: reset, status: "allowed"))
+                                      utilization: Double(percent) / 100)
                         }
                     }
                 }
@@ -336,7 +333,6 @@ enum ClawBarMain {
                 func shot(session: Int, weekly: Int) -> Snapshot {
                     Snapshot(session: window(session, 28 * 60),
                              weekly: window(weekly, 6 * 86_400 + 4 * 3_600),
-                             overage: nil, representative: "", fallbackPercentage: nil,
                              fetchedAt: now)
                 }
 
@@ -433,14 +429,10 @@ enum ClawBarMain {
                 let sheet = VStack(alignment: .leading, spacing: 18) {
                     WindowRow(title: "Current session",
                               subtitle: "resets \(clockTime(now.addingTimeInterval(28 * 60))) · in 28m",
-                              window: UsageWindow(utilization: 0.07,
-                                                  resetsAt: now.addingTimeInterval(28 * 60),
-                                                  status: "allowed"))
+                              utilization: 0.07)
                     WindowRow(title: "All models",
                               subtitle: "resets \(clockTime(now.addingTimeInterval(4.7 * 86_400))) · in 4d 16h",
-                              window: UsageWindow(utilization: 0.45,
-                                                  resetsAt: now.addingTimeInterval(4.7 * 86_400),
-                                                  status: "allowed"),
+                              utilization: 0.45,
                               projection: Projection(ratePerDay: 9.6,
                                                      projectedPercent: 90,
                                                      daysRemaining: 4.7,
@@ -472,7 +464,6 @@ enum ClawBarMain {
                 ? CommandLine.arguments[i + 1] : "/tmp/clawbar-states.png"
             let done = Finished()
             MainActor.assumeIsolated {
-                let reset = Date().addingTimeInterval(4.7 * 86_400)
                 // (current, projected, label) — chosen to exercise each health colour
                 // and each outlook.
                 let cases: [(Int, Int, String)] = [
@@ -484,6 +475,7 @@ enum ClawBarMain {
                     (85, 200, "double — three"),
                 ]
                 let sheet = VStack(alignment: .leading, spacing: 26) {
+                    let reset = Date().addingTimeInterval(4.7 * 86_400)
                     ForEach(cases, id: \.1) { current, projected, note in
                         VStack(alignment: .leading, spacing: 7) {
                             Text("\(current)% now → \(projected)% projected — \(note)")
@@ -492,8 +484,7 @@ enum ClawBarMain {
                             WindowRow(
                                 title: "All models",
                                 subtitle: "resets 05:00 · in 4d 16h",
-                                window: UsageWindow(utilization: Double(current) / 100,
-                                                    resetsAt: reset, status: "allowed"),
+                                utilization: Double(current) / 100,
                                 projection: Projection(
                                     ratePerDay: 8.3,
                                     projectedPercent: projected,
@@ -533,35 +524,51 @@ enum ClawBarMain {
             Task { @MainActor in
                 let args = CommandLine.arguments
                 let model: AppModel
+                let sampleStandard = args.contains("--sample-standard")
                 if args.contains("--sample-error") {
                     model = .preview(snapshot: nil, state: .failed("Usage unavailable — missing or invalid usage headers."))
-                } else if args.contains("--sample-rollover") || args.contains("--sample-standard") {
+                } else if args.contains("--sample-rollover") || sampleStandard {
                     let now = Date()
                     let reset = now.addingTimeInterval(6.8 * 86400)
                     let weekly = UsageWindow(utilization: 0.14, resetsAt: reset, status: "allowed")
-                    let session = args.contains("--sample-standard")
+                    let session = sampleStandard
                         ? UsageWindow(utilization: 0.22, resetsAt: now.addingTimeInterval(31 * 60), status: "allowed")
                         : nil
-                    model = .preview(snapshot: Snapshot(session: session, weekly: weekly, overage: nil,
-                                      representative: "", fallbackPercentage: nil, fetchedAt: now),
+                    let offers: [LimitResetOffer]? = sampleStandard
+                        ? [LimitResetOffer(remaining: 2, startsAt: nil, expiresAt: now.addingTimeInterval(5 * 86_400))]
+                        : nil
+                    model = .preview(snapshot: Snapshot(session: session, weekly: weekly, fetchedAt: now),
                                     state: .ok,
                                     weeklyProjection: Projection(ratePerDay: 11, projectedPercent: 89,
                                         daysRemaining: 6.8, outlook: .mayRunOut, limitReachedAt: nil,
-                                        range: 64...115, usesPriorWeek: session == nil))
+                                        range: 64...115, usesPriorWeek: session == nil),
+                                    resetOffers: offers)
                 } else {
                     model = AppModel()
                     await model.refresh()
+                    if args.contains("--live-refresh") {
+                        guard let snapshot = model.snapshot else {
+                            print(model.connectionMessage ?? "No live reading")
+                            exit(1)
+                        }
+                        print("Live readings: session \(snapshot.session != nil), weekly \(snapshot.weekly != nil)")
+                        if let grants = model.resetOffers {
+                            let available = grants.filter { $0.isAvailable(at: snapshot.fetchedAt) }
+                            print("Reset offers: \(available.reduce(0) { $0 + $1.remaining })")
+                            if let expiry = available.compactMap(\.expiresAt).min() {
+                                print("Next expiry: \(ISO8601DateFormatter().string(from: expiry))")
+                            }
+                        } else {
+                            print("Reset offers: unavailable")
+                        }
+                    }
                 }
                 let dark = CommandLine.arguments.contains("--dark")
-                let exampleOffers: [LimitResetOffer]? = args.contains("--sample-reset-offers") ? [
-                    LimitResetOffer(remaining: 1, startsAt: .distantPast, expiresAt: Date().addingTimeInterval(10 * 86_400)),
-                    LimitResetOffer(remaining: 2, startsAt: .distantPast, expiresAt: Date().addingTimeInterval(12 * 86_400)),
-                ] : nil
                 let renderer = ImageRenderer(
-                    content: PopoverView(model: model, resetConnection: LimitResetConnection(previewOffers: exampleOffers),
+                    content: PopoverView(model: model,
                                          openSettings: {}, openOnboarding: {},
                                          showsRangeOverride: args.contains("--forecast-range") ? true : nil,
-                                         expandsResetOffersInPreview: args.contains("--expand-reset-offers"))
+                                         showsVersion: !sampleStandard)
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .background(dark ? Color.black : Color.white)
                 )
@@ -587,32 +594,18 @@ enum ClawBarMain {
             // Spin the runloop rather than blocking on a semaphore: ProjectionHistory is
             // MainActor-isolated, and a blocked main thread can never run it.
             let done = Finished()
-            Task {
-                do {
-                    let snapshot = try await AnthropicUsageClient.fetch()
-                    await MainActor.run {
-                        let history = ProjectionHistory()
-                        history.record(snapshot)
-                        guard let weekly = snapshot.weekly else {
-                            print("no weekly window in the response")
-                            return
-                        }
-                        print(String(format: "weekly now      : %d%%  (resets %@)",
-                                     weekly.percent, clockTime(weekly.resetsAt)))
-                        guard let p = history.projection(for: weekly) else {
-                            print("projection      : none — under a day of history since the last reset")
-                            return
-                        }
-                        print(String(format: "rate            : %.1f points/day", p.ratePerDay))
-                        print(String(format: "days remaining  : %.2f", p.daysRemaining))
-                        print(String(format: "projected       : %d%% at reset", p.projectedPercent))
-                        print("outlook         : \(p.outlook)")
-                        if let at = p.limitReachedAt {
-                            print("limit reached   : \(at)")
-                        }
+            Task { @MainActor in
+                let model = AppModel()
+                await model.refresh()
+                if let window = model.snapshot?.weekly {
+                    print("Weekly usage: \(window.percent)% · resets \(clockTime(window.resetsAt))")
+                    if let forecast = model.weeklyProjection {
+                        print("Projected usage at reset: \(forecast.projectedPercent)%")
+                    } else {
+                        print("Forecast unavailable.")
                     }
-                } catch {
-                    print("failed: \(error.localizedDescription)")
+                } else {
+                    print(model.connectionMessage ?? "No weekly usage. Connect Claude Code in ClawBar.")
                 }
                 done.flag = true
             }

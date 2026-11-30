@@ -1,63 +1,21 @@
 import SwiftUI
 
 struct LimitResetRow: View {
-    @ObservedObject var connection: LimitResetConnection
+    let offers: [LimitResetOffer]?
     let now: Date
-    let openSettings: () -> Void
-    @State private var isExpanded: Bool
-
-    init(connection: LimitResetConnection, now: Date, openSettings: @escaping () -> Void,
-         startsExpanded: Bool = false) {
-        self.connection = connection
-        self.now = now
-        self.openSettings = openSettings
-        _isExpanded = State(initialValue: startsExpanded)
-    }
+    var lastCheckedAt: Date? = nil
+    @State private var isExpanded = false
 
     var body: some View {
         Group {
-            if connection.isEnabled {
-                switch connection.status {
-                case .idle:
-                    checkButton("Check for offers from Claude Code")
-                case .checking:
-                    row("Checking Claude Code…") {
-                        ProgressView().controlSize(.small)
-                    }
-                case .loaded(let offers):
-                    inventory(offers.filter { $0.isAvailable(at: now) })
-                case .failed(let message):
-                    checkButton(message)
-                }
-            } else if CurrentBuild.isDevelopment {
-                Button(action: openSettings) {
-                    row("Enable reset offers in Settings") {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens ClawBar Settings to connect to Claude Code.")
+            if let offers {
+                inventory(offers.filter { $0.isAvailable(at: now) })
             } else {
-                usageLink("Check availability and expiry in Claude")
+                usageLink("Offer details unavailable · Open Claude Usage")
             }
         }
         .font(.system(size: 11))
         .padding(.horizontal, 14)
-    }
-
-    private func checkButton(_ subtitle: String) -> some View {
-        Button(action: { connection.refresh() }) {
-            row(subtitle) {
-                Image(systemName: "arrow.clockwise")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Check reset offers from Claude Code.")
     }
 
     private func usageLink(_ subtitle: String) -> some View {
@@ -78,18 +36,11 @@ struct LimitResetRow: View {
         let expiresNext = offers.compactMap(\.expiresAt).min()
         return VStack(alignment: .leading, spacing: 0) {
             if count == 0 {
-                Button(action: { connection.refresh() }) {
-                    row("No resets available") {
-                        Text(0, format: .number).monospacedDigit()
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
+                row(withLastCheck("No resets available")) {
+                    Text(0, format: .number).monospacedDigit()
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint("Check reset offers from Claude Code.")
             } else {
-                let subtitle = expiresNext.map { "Next expiry \(expiryText($0))" } ?? "No expiry"
+                let subtitle = withLastCheck(expiresNext.map { "Next expiry \(expiryText($0))" } ?? "No expiry")
                 Button {
                     isExpanded.toggle()
                 } label: {
@@ -114,6 +65,11 @@ struct LimitResetRow: View {
         .onChange(of: count) { _, current in
             if current == 0 { isExpanded = false }
         }
+    }
+
+    private func withLastCheck(_ subtitle: String) -> String {
+        guard let lastCheckedAt else { return subtitle }
+        return "\(subtitle) · Last checked \(resetDescription(lastCheckedAt, relativeTo: now))"
     }
 
     private func row<Trailing: View>(
@@ -159,14 +115,8 @@ struct LimitResetRow: View {
             .frame(maxHeight: 125)
             .padding(8)
             .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-            HStack {
-                Link("View in Claude Usage", destination: ClaudeCode.usagePage)
-                Spacer()
-                Button("Check Now") { connection.refresh() }
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
-            .font(.system(size: 10))
+            Link("View in Claude Usage", destination: ClaudeCode.usagePage)
+                .font(.system(size: 10))
         }
         .padding(.leading, 20)
         .padding(.bottom, 10)

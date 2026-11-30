@@ -25,22 +25,13 @@ enum BarFormat: String, CaseIterable, Identifiable, Codable {
 
 /// How aggressively to keep polling once Claude Code has gone quiet.
 ///
-/// **No longer shown in Settings.** It was a four-way radio group at the top of the pane,
-/// and it was the wrong thing to greet someone with: answering it properly needs to know
-/// that a poll is an inference request and that an inference request anchors a 5-hour
-/// window, which is two paragraphs of explanation for a decision almost nobody has an
-/// opinion about. Five minutes is a good answer for both kinds of user — often enough to
-/// stay honest for people who also use claude.ai or the desktop app, rare enough to be
-/// negligible for everyone else.
-///
-/// The preference is still read, so the escape hatch survives for anyone who wants it:
+/// The menu bar polls every five minutes when idle by default. Existing interval
+/// preferences are still read from defaults:
 ///
 ///     defaults write com.victorrodrigues.ClawBar idleBehaviour off
 ///
-/// `off` still means never poll on a timer — the display then only refreshes when the
-/// popover opens. That is the setting for someone who would rather ClawBar never start a
-/// session window on their behalf, and it is documented rather than discoverable because
-/// wanting it implies already understanding it.
+/// `off` disables the idle heartbeat. Activity, high usage, and on-demand refreshes
+/// still trigger checks.
 enum IdleBehaviour: String, CaseIterable, Identifiable, Codable {
     case off           // stop entirely; refresh on demand
     case five          // for people who also use claude.ai or the desktop app
@@ -91,10 +82,6 @@ final class Preferences: ObservableObject {
     @Published var showsWeeklyForecastRange: Bool {
         didSet { defaults.set(showsWeeklyForecastRange, forKey: Keys.showsWeeklyForecastRange) }
     }
-    var showsLimitResetOffers: Bool {
-        get { defaults.bool(forKey: Keys.showsLimitResetOffers) }
-        set { defaults.set(newValue, forKey: Keys.showsLimitResetOffers) }
-    }
     @Published var writeUsageLog: Bool {
         didSet { defaults.set(writeUsageLog, forKey: Keys.writeUsageLog) }
     }
@@ -135,7 +122,6 @@ final class Preferences: ObservableObject {
         static let notificationsEnabled = "notificationsEnabled"
         static let weeklyForecastAlerts = "weeklyForecastAlerts"
         static let showsWeeklyForecastRange = "showsWeeklyForecastRange"
-        static let showsLimitResetOffers = "showsLimitResetOffers"
         static let writeUsageLog = "writeUsageLog"
         static let hotKeyEnabled = "hotKeyEnabled"
         static let hotKeyCode = "hotKeyCode"

@@ -1,14 +1,9 @@
 import Foundation
 
-/// Detects Claude Code for setup-token onboarding and the opt-in Dev reset lookup.
-/// A Console API key reports API rate limits against billed credits instead of the
-/// subscription's session and weekly windows.
-///
-/// Claude Desktop does **not** bundle the CLI, so someone who only uses Claude for chat
-/// and Cowork has to install it even though they will never otherwise run it. Saying so
-/// plainly beats letting them discover it at a dead end.
+/// Locates Claude Code when ClawBar is launched from the menu bar or at login.
 enum ClaudeCode {
     static let usagePage = URL(string: "https://claude.ai/settings/usage")!
+    static let setupGuide = URL(string: "https://code.claude.com/docs/en/overview#get-started")!
 
     /// PATH is near-useless from a GUI app — it inherits launchd's, not the shell's — so
     /// the known install locations are probed directly.
@@ -24,32 +19,4 @@ enum ClaudeCode {
         candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// `CLAWBAR_FAKE_NO_CLAUDE=1` forces the not-installed branch. The onboarding written
-    /// for that case is otherwise unreachable on any machine that has Claude Code — which
-    /// is every machine this gets developed on.
-    static var isInstalled: Bool {
-        if ProcessInfo.processInfo.environment["CLAWBAR_FAKE_NO_CLAUDE"] == "1" { return false }
-        return installedPath != nil
-    }
-
-    /// Whether Claude Code has ever run here. Distinct from `isInstalled`: this is what
-    /// the activity monitor watches, so its absence means ClawBar has no way to tell
-    /// when you are working and must fall back to the timed refresh.
-    static var hasRunBefore: Bool {
-        FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude")
-    }
-
-    /// The install command that suits this machine, or nil if neither package manager is
-    /// present — in which case there is nothing honest to suggest running.
-    static var suggestedInstallCommand: String? {
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew")
-            || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/brew") {
-            return "brew install --cask claude-code"
-        }
-        for npm in ["/opt/homebrew/bin/npm", "/usr/local/bin/npm"]
-        where FileManager.default.isExecutableFile(atPath: npm) {
-            return "npm install -g @anthropic-ai/claude-code"
-        }
-        return nil
-    }
 }

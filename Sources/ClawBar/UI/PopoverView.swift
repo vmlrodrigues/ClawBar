@@ -4,11 +4,12 @@ import Combine
 struct WindowRow: View {
     let title: String
     let subtitle: String
-    let window: UsageWindow?
+    let utilization: Double?
     var projection: Projection?
     var showsRange = false
     @State private var showsForecastDetails = false
 
+    private var percent: Int? { utilization.map { Int(($0 * 100).rounded()) } }
     private var forecastRange: ClosedRange<Int>? { showsRange ? projection?.range : nil }
 
     /// Enough for "projected 100%" at 9pt. A fixed box means the caret can be positioned
@@ -61,17 +62,17 @@ struct WindowRow: View {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
                 Spacer()
-                Text(window.map { "\($0.percent)% used" } ?? "—")
+                Text(percent.map { "\($0)% used" } ?? "—")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(window.map { Health.of($0.percent).swiftUIColor } ?? .secondary)
+                    .foregroundStyle(percent.map { Health.of($0).swiftUIColor } ?? .secondary)
                     .help("""
                           Claude's Usage panel may differ because of reading times or \
-                          precision. This shows the percentage reported in the response headers.
+                          precision. This shows the percentage reported by Anthropic.
                           """)
             }
 
-            if window != nil {
+            if utilization != nil {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.secondary.opacity(0.18))
@@ -102,10 +103,10 @@ struct WindowRow: View {
                                     .offset(x: max(0, reach - 2))
                             }
                         }
-                        if let window {
+                        if let utilization, let percent {
                             Capsule()
-                                .fill(Health.of(window.percent).swiftUIColor)
-                                .frame(width: window.utilization > 0 ? max(3, geo.size.width * min(1, window.utilization)) : 0)
+                                .fill(Health.of(percent).swiftUIColor)
+                                .frame(width: utilization > 0 ? max(3, geo.size.width * min(1, utilization)) : 0)
                         }
                     }
                     // Chevrons as an *overlay*, not a sibling in the ZStack.
@@ -283,13 +284,12 @@ struct WindowRow: View {
 
 struct PopoverView: View {
     @ObservedObject var model: AppModel
-    let resetConnection: LimitResetConnection
     @ObservedObject var prefs = Preferences.shared
 
     var openSettings: () -> Void
     var openOnboarding: () -> Void
     var showsRangeOverride: Bool?
-    var expandsResetOffersInPreview = false
+    var showsVersion = true
 
     /// Ticks the countdown labels without doing any network work.
     @State private var now = Date()
@@ -297,11 +297,13 @@ struct PopoverView: View {
 
     /// Both halves earn their place: the named time answers "when can I plan for", the
     /// countdown answers "how long must I wait". Neither substitutes for the other.
-    private func resetLine(_ window: UsageWindow?) -> String {
+    private func resetLine(_ window: UsageWindow?, cachedAt: Date?) -> String {
         guard let window else { return "Unavailable in the latest reading" }
         guard window.resetsAt > now else { return "Window ended · awaiting a new reading" }
-        return "Resets \(resetDescription(window.resetsAt, relativeTo: now))"
-             + " · in \(shortDuration(window.resetsAt.timeIntervalSince(now)))"
+        let reset = "Resets \(resetDescription(window.resetsAt, relativeTo: now))"
+                  + " · in \(shortDuration(window.resetsAt.timeIntervalSince(now)))"
+        if let cachedAt { return "\(reset)\nLast checked \(resetDescription(cachedAt, relativeTo: now))" }
+        return reset
     }
 
     /// Old enough that it could visibly disagree with Claude's own panel — usage from
@@ -321,7 +323,7 @@ struct PopoverView: View {
             header
             Divider()
             VStack(alignment: .leading, spacing: 14) {
-                if model.state == .noToken {
+                if model.needsUsageSetup || model.state == .noToken {
                     setupPrompt
                 } else {
                     banners
@@ -335,9 +337,11 @@ struct PopoverView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
-            Divider()
-            LimitResetRow(connection: resetConnection, now: now, openSettings: openSettings,
-                          startsExpanded: expandsResetOffersInPreview)
+            if model.snapshot != nil {
+                Divider()
+                LimitResetRow(offers: model.resetOffers, now: now,
+                              lastCheckedAt: model.staleResetOffersCheckedAt)
+            }
             // Always reachable. Previously this sat inside the `else`, which left
             // Settings — and therefore the keyboard shortcut — completely unreachable
             // until a token had been entered.
@@ -356,7 +360,7 @@ struct PopoverView: View {
                 Text("Claude usage").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer()
-            Button { Task { await model.refresh() } } label: {
+            Button { Task { await model.refresh(onDemand: true) } } label: {
                 Group {
                     if model.isRefreshing { ProgressView().controlSize(.small) }
                     else { Image(systemName: "arrow.clockwise") }
@@ -367,7 +371,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Refresh usage")
             .accessibilityValue(model.isRefreshing ? "Refreshing" : "")
-            .disabled(model.isRefreshing || !model.hasToken || (model.retryAt.map { $0 > now } ?? false))
+            .disabled(model.isRefreshing || !model.hasConnection || (model.manualRefreshAt.map { $0 > now } ?? false))
             .help("Refresh usage")
         }
         .padding(14)
@@ -375,11 +379,11 @@ struct PopoverView: View {
 
     private var setupPrompt: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Connect Claude to see your usage and reset times.")
+            Text("Connect Claude Code to see your usage and reset offers.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Set up…") { openOnboarding() }
+            Button("Finish setup…", action: openOnboarding)
                 .controlSize(.small)
                 .keyboardShortcut(.defaultAction)
         }
@@ -389,21 +393,25 @@ struct PopoverView: View {
     private var banners: some View {
         switch model.state {
         case .needsAuth:
-            banner("Access rejected. Reconnect your Claude token.", "exclamationmark.triangle.fill", .orange)
-            Button("Reconnect…", action: openOnboarding).controlSize(.small)
+            banner(model.connectionMessage ?? "Reconnect Claude Code.", "exclamationmark.triangle.fill", .orange)
         case .limited:
             banner("Claude is limiting refreshes. Showing the last reading.", "hand.raised.fill", .orange)
         case .stale(let why):
-            banner("Couldn’t refresh Claude usage. Showing the last reading.", "wifi.exclamationmark", .orange)
+            banner(why, "wifi.exclamationmark", .orange)
                 .help(why)
         case .failed(let why):
-            banner("Couldn’t load Claude usage.", "xmark.octagon.fill", .red)
+            banner(model.connectionMessage ?? why,
+                   "xmark.octagon.fill", .red)
                 .help(why)
         default:
             if isStale {
                 banner(windowEnded ? "A usage window ended. Refresh for current usage."
-                       : "Reading is over 5 minutes old. Refresh for current usage.", "clock.badge.exclamationmark", .orange)
+                       : "Reading is over 5 minutes old. Refresh for current usage.",
+                       "clock.badge.exclamationmark", .orange)
             }
+        }
+        if model.needsReconnect {
+            Button("Reconnect…", action: openOnboarding).controlSize(.small)
         }
         if model.state != .needsAuth, let retry = model.retryAt, retry > now {
             Text("Next attempt after \(clockTime(retry))")
@@ -423,23 +431,23 @@ struct PopoverView: View {
             // The session projection is usually nil by design — it appears only when
             // heading somewhere worth knowing about. See sessionDisplayThreshold.
             WindowRow(title: "Current session",
-                      subtitle: resetLine(model.snapshot?.session),
-                      window: model.snapshot?.session,
+                      subtitle: resetLine(model.snapshot?.session, cachedAt: model.staleUsageCheckedAt(.session)),
+                      utilization: model.snapshot?.session?.utilization,
                       projection: model.sessionProjection)
             Divider()
             WindowRow(title: "All models",
-                      subtitle: resetLine(model.snapshot?.weekly),
-                      window: model.snapshot?.weekly,
+                      subtitle: resetLine(model.snapshot?.weekly, cachedAt: model.staleUsageCheckedAt(.weekly)),
+                      utilization: model.snapshot?.weekly?.utilization,
                       projection: model.weeklyProjection,
                       showsRange: showsRangeOverride ?? prefs.showsWeeklyForecastRange)
 
             // Only meaningful once credits are actually being consumed; the official
             // panel shows no meter at zero either.
-            if let overage = model.snapshot?.overage, overage.utilization > 0 {
+            if let credits = model.snapshot?.credits, credits.utilization > 0 {
                 Divider()
                 WindowRow(title: "Usage credits",
-                          subtitle: resetLine(overage),
-                          window: overage)
+                          subtitle: credits.resetsAt.map { "Resets \(resetDescription($0, relativeTo: now))" } ?? "Extra usage",
+                          utilization: credits.utilization)
             }
         }
     }
@@ -448,15 +456,19 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             // Low-value but zero-cost: worth having to hand when reporting a bug, or to
             // confirm an update actually landed.
-            Text(bundleVersionString())
-                .font(.system(size: 10))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .help("Version and build number. The build number is what Sparkle compares when checking for updates.")
+            if showsVersion {
+                Text(bundleVersionString())
+                    .font(.system(size: 10))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .help("Version and build number. The build number is what Sparkle compares when checking for updates.")
+            }
             Spacer()
             if let snapshot = model.snapshot {
                 HStack(spacing: 5) {
-                    Circle().fill(model.state == .ok && !isStale ? Color.green : Color.orange).frame(width: 5, height: 5)
+                    let fresh = model.state == .ok && !isStale && !model.hasCachedUsage && model.staleResetOffersCheckedAt == nil
+                    Circle().fill(fresh ? Color.green : Color.orange)
+                        .frame(width: 5, height: 5)
                     Text(now.timeIntervalSince(snapshot.fetchedAt) < 60 ? "Updated just now" : "Updated \(shortDuration(now.timeIntervalSince(snapshot.fetchedAt))) ago")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }

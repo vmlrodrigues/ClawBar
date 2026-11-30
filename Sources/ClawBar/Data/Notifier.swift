@@ -20,23 +20,144 @@ final class Notifier {
     private struct WindowState {
         var resetsAt: Date?
         var fired: Set<Int> = []
+        var acknowledged: Set<Int> = []
+        var pending: [Int: PendingAlert] = [:]
+
+        mutating func cancelPending() {
+            pending.values.forEach { $0.delivery.cancel() }
+            pending.removeAll()
+        }
     }
 
-    private var states: [String: WindowState] = [:]
-    private static let forecastAlertKey = "lastWeeklyForecastAlert"
-    private var forecastDelivery: Task<Void, Never>?
+    private struct PendingAlert {
+        let id: String
+        let delivery: Task<String?, Never>
+    }
 
-    func reset() {
-        states.removeAll()
+    private struct ForecastWarning: Equatable {
+        let resetsAt: Date
+        let projectedPercent: Int
+    }
+
+    private var states: [UsageMeter: WindowState] = [:]
+    private var latestThresholdReading: Snapshot?
+    private var thresholdCredential: ClaudeCodeUsageClient.CredentialIdentity?
+    private var thresholdAccount: ClaudeCodeUsageClient.Account?
+    private let defaults: UserDefaults
+    private let thresholdAlertsEnabled: @MainActor () -> Bool
+    private let clock: @MainActor () -> Date
+    private let submitNotification: NotificationSubmission
+    private var accountVerified = false
+    private var forecastAlertKey: String?
+    private static let releaseForecastAlertKey = "lastWeeklyForecastAlert"
+    private var forecastDelivery: Task<Void, Never>?
+    private var pendingForecast: ForecastWarning?
+
+    typealias NotificationSubmission = @MainActor (UNNotificationRequest, @MainActor () -> Bool) async -> Bool
+
+    init(defaults: UserDefaults = .standard,
+         thresholdAlertsEnabled: @escaping @MainActor () -> Bool = { Preferences.shared.notificationsEnabled },
+         clock: @escaping @MainActor () -> Date = Date.init,
+         submitNotification: @escaping NotificationSubmission = { request, shouldSubmit in
+             let center = UNUserNotificationCenter.current()
+             let status = await center.notificationSettings().authorizationStatus
+             guard status == .authorized || status == .provisional, shouldSubmit() else { return false }
+             do {
+                 try await center.add(request)
+                 if !shouldSubmit() {
+                     center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+                     center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                     return false
+                 }
+                 return true
+             } catch {
+                 return false
+             }
+         }) {
+        self.defaults = defaults
+        self.thresholdAlertsEnabled = thresholdAlertsEnabled
+        self.clock = clock
+        self.submitNotification = submitNotification
+    }
+
+    func useForecastAccount(_ accountKey: String?) {
+        accountVerified = accountKey != nil
+        guard let accountKey else {
+            cancelForecastDelivery()
+            return
+        }
+        let key = "\(Self.releaseForecastAlertKey).\(accountKey)"
+        guard forecastAlertKey != key else { return }
+        cancelForecastDelivery()
+        forecastAlertKey = key
+    }
+
+    private func cancelForecastDelivery() {
         forecastDelivery?.cancel()
         forecastDelivery = nil
-        UserDefaults.standard.removeObject(forKey: Self.forecastAlertKey)
+        pendingForecast = nil
+    }
+
+    func reset() {
+        clearThresholdReading()
+        states.removeAll()
+        thresholdCredential = nil
+        thresholdAccount = nil
+        cancelForecastDelivery()
+        if let forecastAlertKey { defaults.removeObject(forKey: forecastAlertKey) }
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
+
+    func clearThresholdReading() {
+        latestThresholdReading = nil
+        for meter in Array(states.keys) {
+            states[meter]?.cancelPending()
+        }
+    }
+
+    func acknowledgeAlerts(in snapshot: Snapshot?, weeklyProjection: Projection?) {
+        guard let snapshot else { return }
+        for (meter, var state) in states {
+            guard let window = snapshot[keyPath: meter.keyPath], window.resetsAt == state.resetsAt,
+                  !state.pending.isEmpty else { continue }
+            // The reading acknowledges only the thresholds it shows.
+            state.acknowledged.formUnion(state.pending.keys.filter { $0 <= window.percent })
+            state.cancelPending()
+            states[meter] = state
+        }
+        if let reset = pendingForecast?.resetsAt, snapshot.weekly?.resetsAt == reset {
+            if let forecastAlertKey, Self.shouldNotifyForecast(weeklyProjection, window: snapshot.weekly,
+                                                               observedAt: snapshot.fetchedAt, lastAlert: nil) {
+                defaults.set(reset, forKey: forecastAlertKey)
+            }
+            cancelForecastDelivery()
+        }
     }
 
     func requestAuthorization() {
         UNUserNotificationCenter.current()
-            .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            .requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+                guard granted else { return }
+                Task { @MainActor in
+                    await self?.retryThresholdAlertsAfterAuthorization()
+                }
+            }
+    }
+
+    func retryThresholdAlertsAfterAuthorization() async {
+        // The first read may have tried to deliver before permission was granted.
+        await waitForThresholdDelivery()
+        evaluateLatestThresholds(deliver: true)
+    }
+
+    @discardableResult
+    func waitForThresholdDelivery() async -> Set<String> {
+        let deliveries = states.values.flatMap { $0.pending.values.map(\.delivery) }
+        var accepted: Set<String> = []
+        for delivery in deliveries {
+            if let id = await delivery.value { accepted.insert(id) }
+        }
+        return accepted
     }
 
     /// Asked live rather than cached at launch. Permission can be revoked in System
@@ -46,17 +167,32 @@ final class Notifier {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
-    /// Returns the thresholds that fired, so the behaviour can be exercised without
-    /// waiting for real usage to climb. There is no authorisation gate here on purpose:
-    /// `UNUserNotificationCenter.add` is already a no-op when permission is absent, and a
-    /// second gate cached at launch only added a way to be wrong.
+    /// Returns new alert attempts. Live attempts latch only after macOS accepts them.
     @discardableResult
-    func evaluate(_ snapshot: Snapshot) -> [String] {
-        guard Preferences.shared.notificationsEnabled else { return [] }
-        var fired: [String] = []
-        fired += check(key: "session", label: "Current session", window: snapshot.session)
-        fired += check(key: "weekly", label: "Weekly limit", window: snapshot.weekly)
-        return fired
+    func evaluate(_ snapshot: Snapshot, credential: ClaudeCodeUsageClient.CredentialIdentity?,
+                  account: ClaudeCodeUsageClient.Account? = nil, deliver: Bool = true) -> [String] {
+        guard let credential else { return [] }
+        // A verified account can carry latches across token renewal. Without it,
+        // keep latches only while the usage credential stays the same.
+        if credential != thresholdCredential {
+            if account == nil || account != thresholdAccount {
+                clearThresholdReading()
+                states.removeAll()
+            }
+            thresholdCredential = credential
+            thresholdAccount = nil
+        }
+        if let account { thresholdAccount = account }
+        latestThresholdReading = snapshot
+        return evaluateLatestThresholds(deliver: deliver)
+    }
+
+    @discardableResult
+    private func evaluateLatestThresholds(deliver: Bool) -> [String] {
+        guard let snapshot = latestThresholdReading,
+              clock().timeIntervalSince(snapshot.fetchedAt) <= ProjectionHistory.freshnessInterval else { return [] }
+        return check(meter: .session, label: "Current session", window: snapshot.session, deliver: deliver)
+             + check(meter: .weekly, label: "Weekly limit", window: snapshot.weekly, deliver: deliver)
     }
 
     static func shouldNotifyForecast(_ projection: Projection?, window: UsageWindow?,
@@ -67,65 +203,90 @@ final class Notifier {
     }
 
     func evaluateWeeklyForecast(_ projection: Projection?, snapshot: Snapshot) {
-        let defaults = UserDefaults.standard
-        guard forecastDelivery == nil, Preferences.shared.weeklyForecastAlerts, let window = snapshot.weekly,
+        guard accountVerified, let forecastAlertKey, Preferences.shared.weeklyForecastAlerts,
+              let window = snapshot.weekly, window.resetsAt > clock(),
               let projection,
               Self.shouldNotifyForecast(projection, window: window, observedAt: snapshot.fetchedAt,
-                                        lastAlert: defaults.object(forKey: Self.forecastAlertKey) as? Date)
-        else { return }
-        forecastDelivery = Task {
-            defer { if !Task.isCancelled { forecastDelivery = nil } }
-            let authorization = await authorizationStatus()
-            guard authorization == .authorized || authorization == .provisional,
-                  !Task.isCancelled, Preferences.shared.weeklyForecastAlerts,
-                  window.resetsAt > Date() else { return }
-            let request = notification(title: "Weekly usage forecast: \(projection.projectedPercent)%",
-                                       body: "At the current pace, you could reach your weekly limit before it resets.")
-            let center = UNUserNotificationCenter.current()
-            do {
-                try await center.add(request)
-                if Task.isCancelled {
-                    center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
-                    center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
-                } else {
-                    defaults.set(window.resetsAt, forKey: Self.forecastAlertKey)
+                                        lastAlert: defaults.object(forKey: forecastAlertKey) as? Date)
+        else {
+            cancelForecastDelivery()
+            return
+        }
+        let warning = ForecastWarning(resetsAt: window.resetsAt, projectedPercent: projection.projectedPercent)
+        guard warning != pendingForecast else { return }
+        cancelForecastDelivery()
+        pendingForecast = warning
+        forecastDelivery = Task { [weak self, submitNotification] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.forecastDelivery = nil
+                    self.pendingForecast = nil
                 }
-            } catch {
-                // The next eligible poll can retry if macOS rejected the request.
             }
+            let shouldSubmit = {
+                !Task.isCancelled && Preferences.shared.weeklyForecastAlerts && self.clock() < warning.resetsAt
+            }
+            guard shouldSubmit() else { return }
+            let request = self.notification(title: "Weekly usage forecast: \(warning.projectedPercent)%",
+                                            body: "At the current pace, you could reach your weekly limit before it resets.")
+            guard await submitNotification(request, shouldSubmit), shouldSubmit() else { return }
+            self.defaults.set(warning.resetsAt, forKey: forecastAlertKey)
         }
     }
 
-    private func check(key: String, label: String, window: UsageWindow?) -> [String] {
-        guard let window else { return [] }
-        var state = states[key] ?? WindowState()
-        var fired: [String] = []
+    private func check(meter: UsageMeter, label: String, window: UsageWindow?, deliver: Bool) -> [String] {
+        let now = clock()
+        guard let window, window.resetsAt > now else {
+            states[meter]?.cancelPending()
+            return []
+        }
+        var state = states[meter] ?? WindowState()
+        var attempts: [String] = []
 
         // A new window is a clean slate.
         if state.resetsAt != window.resetsAt {
-            state.resetsAt = window.resetsAt
-            state.fired = []
+            state.cancelPending()
+            state = WindowState(resetsAt: window.resetsAt)
         }
 
+        let enabled = thresholdAlertsEnabled()
+        if !enabled { state.cancelPending() }
         for threshold in Self.thresholds {
             if window.percent >= threshold {
-                if !state.fired.contains(threshold) {
+                guard enabled, !state.fired.contains(threshold), !state.acknowledged.contains(threshold),
+                      state.pending[threshold] == nil else { continue }
+                attempts.append("\(meter)/\(threshold)")
+                if deliver {
+                    let request = notification(title: "\(label) at \(window.percent)%",
+                                               body: "Resets \(clockTime(window.resetsAt)) · in \(shortDuration(window.resetsAt.timeIntervalSince(now))).")
+                    state.pending[threshold] = submit(request, meter: meter, threshold: threshold, resetsAt: window.resetsAt)
+                } else {
                     state.fired.insert(threshold)
-                    fired.append("\(key)/\(threshold)")
-                    post(title: "\(label) at \(window.percent)%",
-                         body: "Resets \(clockTime(window.resetsAt)) · in \(shortDuration(window.resetsAt.timeIntervalSinceNow)).")
                 }
             } else if window.percent < threshold - 5 {
                 state.fired.remove(threshold)
+                state.acknowledged.remove(threshold)
+                state.pending.removeValue(forKey: threshold)?.delivery.cancel()
             }
         }
 
-        states[key] = state
-        return fired
+        states[meter] = state
+        return attempts
     }
 
-    private func post(title: String, body: String) {
-        UNUserNotificationCenter.current().add(notification(title: title, body: body))
+    private func submit(_ request: UNNotificationRequest, meter: UsageMeter, threshold: Int, resetsAt: Date) -> PendingAlert {
+        let delivery = Task<String?, Never> { [weak self, submitNotification] in
+            guard let self else { return nil }
+            let shouldSubmit = { !Task.isCancelled && self.thresholdAlertsEnabled() && self.clock() < resetsAt }
+            let accepted = shouldSubmit() ? await submitNotification(request, shouldSubmit) : false
+            guard self.states[meter]?.pending[threshold]?.id == request.identifier else { return nil }
+            self.states[meter]?.pending.removeValue(forKey: threshold)
+            guard accepted, shouldSubmit() else { return nil }
+            self.states[meter]?.fired.insert(threshold)
+            return request.identifier
+        }
+        return PendingAlert(id: request.identifier, delivery: delivery)
     }
 
     private func notification(title: String, body: String) -> UNNotificationRequest {

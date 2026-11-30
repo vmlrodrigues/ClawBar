@@ -52,7 +52,7 @@ a colour that fires when nothing needs doing is a colour you stop reading.
   <img src="docs/windows-light.png" width="460"
        alt="ClawBar popover with sample readings. The current session shows 22% used.
             All models shows 14% used and a weekly projection of 89%. The Limit resets
-            link and the footer controls appear below the meters.">
+            row shows two resets available and the next expiry date and time.">
 </picture>
 
 - Percentage used, a progress bar, and when the window resets — named by day, so
@@ -69,9 +69,9 @@ a colour that fires when nothing needs doing is a colour you stop reading.
 - If only one usage window is available, the menu bar shows that reading and the
   popover labels the missing window.
 - **Usage credits**, if you have them and have used any.
-- **Limit resets** opens Claude's Usage page to check offers and expiry dates. The setup
-  token supplies usage windows and their reset times. Banked offers are tracked separately
-  by Claude. The Usage page is also available under **Settings → General**.
+- **Limit resets** shows how many banked resets are available and when they expire.
+  Click the row for expiry details. ClawBar links to Claude’s Usage page when offer
+  details are unavailable.
 - How fresh the reading is, which turns amber past five minutes.
 
 Notifications fire at **80%** and **95%** per window, once per crossing. The optional
@@ -82,28 +82,31 @@ after a full day of readings in that window.
 
 - macOS 14 or later, on **Apple Silicon** — there is no Intel build
 - A Claude **Pro** or **Max** subscription
-- **Claude Code**, once, to mint a token
+- **Claude Code** installed and signed in to your Claude subscription on this Mac
 
-That last one catches people out. Claude Desktop does not include the Claude Code CLI, so
-if you only use Claude for chat and Cowork you will still need to install it — but only to
-run one command. You never have to use it again, and a token lasts about a year. ClawBar
-detects whether it is present and tells you.
+Claude Desktop users also need the Claude Code CLI for this connection.
+[Install or sign in to Claude Code](https://code.claude.com/docs/en/overview#get-started).
 
 ## Install
 
 1. [**Download ClawBar.dmg**](https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg)
    and drag it to Applications.
-2. Launch it. It will ask for a token.
-3. In a terminal:
-   ```sh
-   claude setup-token
-   ```
-4. Paste the result into the window.
+2. Launch ClawBar and read the Keychain explanation in the setup window.
+3. Click **Connect Claude Code**. If macOS asks for access to **Claude Code-credentials**,
+   choose **Always Allow** to let ClawBar reconnect silently on later launches.
 
-The token is stored in your login Keychain and sent only to `api.anthropic.com`. ClawBar
-updates itself from here on, via Sparkle.
+### Upgrading from 0.6.0
 
-## How it works, and what that costs you
+The setup window appears on the first launch after upgrading. Your menu bar preferences,
+keyboard shortcuts, and alert settings carry over. ClawBar stops using the old setup token
+and leaves its Keychain entry in place. Usage and reset offers appear after the new
+connection succeeds. If multiple Claude Code profiles are found, setup asks which one
+to use and remembers it. If the sign-in expires while ClawBar is running, the popover
+labels the last verified reset offers with when they were checked. Open Claude Code
+using that profile to renew the sign-in. ClawBar resumes checking with the existing
+Keychain approval. If macOS stops granting access, select **Reconnect…** in the popover.
+
+## How it works
 
 There is no public API for subscription usage.
 
@@ -125,35 +128,14 @@ separate systems. Even an enterprise customer with unrestricted Admin access cou
 build ClawBar from those endpoints — they would learn how many tokens their API keys
 burned, not how much of their plan was left.
 
-That distinction is also why ClawBar cannot show everything Claude's own Usage panel does.
-The panel can have per-model weekly meters; those were not present in the response
-headers observed by ClawBar. The Admin API's per-model token accounting measures a different thing.
+ClawBar reads subscription usage and reset offers from an undocumented Anthropic
+endpoint. It checks each usage window independently, shows when it last checked
+cached offers, and respects server retry instructions. A reading can differ from Claude’s
+Usage page because of timing or precision.
 
-So ClawBar makes one minimal request to `/v1/messages` and reads the
-`anthropic-ratelimit-unified-*` **response headers**. The reply is discarded; the headers
-are the payload.
-
-Three consequences worth understanding before you rely on it.
-
-**These headers are undocumented.** They are not in Anthropic's published response-header
-table. They can change shape or vanish without notice. ClawBar validates each window
-independently, retains the last valid reading on failure, and marks missing data as
-unavailable. Retries back off and respect server retry instructions.
-[VERIFICATION.md](VERIFICATION.md) records exactly what was observed and how, so a future
-failure can be diagnosed rather than guessed at.
-
-**The figure can differ from Claude's Usage panel.** Observed fractions have whole-percentage
-precision: `0.47` displays as 47%. Differences may reflect reading times or server-side
-precision. We have not verified how Anthropic rounds internally, and cannot guarantee
-that ClawBar is always lower. ClawBar rounds the supplied fraction to the nearest whole
-percentage to avoid floating-point truncation errors; it does not add a speculative point.
-
-**Checking costs a request.** A tiny one — 8 input and 1 output token on Haiku, which did
-not move reported utilisation across 110 logged samples — but a real inference call, and it
-appears to anchor a 5-hour session window. So ClawBar checks on evidence that you are
-*already* using Claude Code, watching `~/.claude`, rather than on a fixed timer. Once you
-stop, it falls back to a five-minute heartbeat — because usage from claude.ai and the desktop
-app is invisible to it, and a frozen number is worse than a slightly early window.
+Usage checks are read-only. ClawBar uses local Claude Code activity to adjust its polling
+interval and checks every five minutes while idle, so usage from Claude Desktop and
+claude.ai can still appear in the menu bar.
 
 To turn off the idle heartbeat:
 
@@ -166,7 +148,7 @@ while Claude Code is active or recently active, and when a reading is at least 8
 
 ## Privacy
 
-- Your token lives in the login Keychain. Never on disk in plain text, never in logs.
+- Your sign-in stays in Claude Code’s Keychain item. ClawBar saves no copy of the token.
 - The only network destinations are `api.anthropic.com` and this repository, for updates.
   No telemetry, no analytics.
 - The optional usage log at `~/Library/Application Support/ClawBar/usage-log.jsonl`
@@ -181,15 +163,9 @@ swift package resolve
 ```
 
 Local builds produce `dist/ClawBar Dev.app`, with a spanner in the menu bar and a
-separate app identity, preferences, Keychain entry and usage history. On first launch,
-the development app copies an existing ClawBar token into its own Keychain entry;
-replacing or removing that copy does not change the release token. Sparkle updates and
-launch-at-login changes are disabled. The installed release is not replaced.
+separate app identity, preferences, Keychain approval and usage history. Sparkle updates
+and launch-at-login changes are disabled in Dev.
 Build production explicitly with `BUILD_CHANNEL=release ./Scripts/build.sh`.
-
-ClawBar Dev has an opt-in **Show Claude Code reset offers** setting under **General**.
-The prototype reads the signed-in Claude Code account's Keychain item when you check
-for offers. Usage meters still use the setup token. Release builds link to Claude Usage.
 
 Builds for the host architecture and signs it with the first Developer ID in your Keychain.
 Releases are Apple Silicon only; `--arch arm64 --arch x86_64` would make it universal if you
