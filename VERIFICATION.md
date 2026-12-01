@@ -1,13 +1,110 @@
-# Route verification — observed, 2026-08-05
+# Route verification
 
-Everything here was measured, not read in docs. Neither route is documented; both can
-break without notice.
+Everything here was measured, not read in docs. None of these routes is documented, and
+any of them can break without notice.
 
-Account under test: `subscriptionType: max`, `rateLimitTier: default_claude_max_20x`.
+**Route 3 in ClawBar 0.7.0**, ClawBar's own OAuth sign-in against
+`api.anthropic.com/api/oauth/usage`. The 0.6.2 release read the Claude Code Keychain
+item for access to the usage endpoint. Routes 1 and 2 record earlier experiments.
 
 ---
 
-## Route 1 — `GET claude.ai/api/oauth/usage` — UNREACHABLE
+## Route 3 — own OAuth sign-in → `GET api.anthropic.com/api/oauth/usage` — WORKS
+
+Observed 2026-12-01 from a throwaway script (no app code), Pro account.
+Tokens are shown by shape only.
+
+**The parameters came from the Claude Code 2.1.326 binary** (`strings` on
+`/opt/homebrew/Caskroom/claude-code/2.1.326/claude`), not from documentation:
+
+```
+CLAUDE_AI_AUTHORIZE_URL  https://claude.com/cai/oauth/authorize
+TOKEN_URL                https://platform.claude.com/v1/oauth/token
+MANUAL_REDIRECT_URL      https://platform.claude.com/oauth/code/callback
+CLIENT_ID                9d1c250a-e61b-44d9-88ed-5944d1962f5e
+authorize params         code=true client_id response_type=code
+                         redirect_uri=http://localhost:${port}/callback
+                         scope code_challenge code_challenge_method=S256 state
+code exchange (JSON)     grant_type=authorization_code code redirect_uri
+                         client_id code_verifier state [expires_in]
+refresh (JSON)           grant_type=refresh_token refresh_token client_id scope
+```
+
+**Browser sign-in to a loopback listener:** the callback arrived, and `state` matched.
+
+**Code exchange**, requesting `scope=user:profile` only:
+
+```
+HTTP 200
+token_type               Bearer
+access_token             <108 chars, sk-ant-oat01-…>
+expires_in               28800                 # 8 hours
+refresh_token            <108 chars, sk-ant-ort01-…>
+refresh_token_expires_in 2506253               # ~29 days
+scope                    user:profile          # exactly what was asked
+```
+
+The first attempt failed. The token endpoint returned a non-JSON body to Python's default
+`Python-urllib` User-Agent. It succeeded with `User-Agent: ClawBar/0.6 (macOS)`.
+
+**Usage with that token:** `HTTP 200`, honest User-Agent. Relevant fields:
+
+```
+five_hour    {"utilization": 25.0, "resets_at": "2026-12-01T13:39:59.65+00:00", …}
+seven_day    {"utilization": 10.0, "resets_at": "2026-12-02T18:59:59.65+00:00", …}
+extra_usage  {"is_enabled": false, "utilization": null, …}
+cedar_ember  {"eligible": false, "ineligible_reason": "surface", "grants": [], …}
+```
+
+Utilisation is now a 0–100 figure, not Route 2's two-decimal 0–1 fraction.
+
+`cedar_ember` (reset offers) **differed** when the same token was sent with
+`User-Agent: claude-cli/2.1.326 (external, cli)`. "surface" means the offers are withheld
+from this kind of client, not that there are none.
+
+The response also carries per-model weekly fields that ClawBar doesn't use yet:
+`seven_day_opus`, `seven_day_sonnet`, `seven_day_breakdown`, `seven_day_cowork` and
+others.
+
+**Refresh:**
+
+```
+HTTP 200, new access token, new refresh token
+refresh_token_expires_in 2506252               # one second less: the chain does NOT slide
+usage with the refreshed access token           HTTP 200
+reusing the OLD refresh token after rotation    HTTP 400 invalid_grant
+```
+
+Rotation is strict, so a refresh is one-shot. The design consequences are in DESIGN.md §6.
+
+**Not yet observed:** whether an `expires_in` of one year in the code exchange (the
+mechanism `setup-token` uses) is honoured for a `user:profile` token. The attempt timed
+out waiting for the browser approval. If it is honoured, renewal becomes unnecessary.
+
+### Why the existing tokens couldn't be used
+
+```
+setup-token on /api/oauth/usage    HTTP 403 permission_error
+  "OAuth token does not meet scope requirement user:profile"
+  error_code: oauth_scope_insufficient
+```
+
+`claude setup-token` grants `user:inference` only. A 403, not a 401, so the token itself
+was valid. Claude Code's own Keychain token has the scope but expires in hours, and only
+Claude Code renews it — see DESIGN.md §6.
+
+### `claude.ai` vs `api.anthropic.com`
+
+Route 1 below is the **same path on a different host**. `claude.ai` puts a Cloudflare
+challenge in front of every path, before authentication. `api.anthropic.com` serves it
+to a valid OAuth bearer token. Route 1's "unreachable" verdict was about the host, never
+the endpoint.
+
+---
+
+## Route 1 — `GET claude.ai/api/oauth/usage` — UNREACHABLE (observed 2026-08-05)
+
+Account under test for Routes 1 and 2: `subscriptionType: max`, `rateLimitTier: default_claude_max_20x`.
 
 ```
 HTTP/2 403
@@ -30,7 +127,7 @@ flagged.
 
 ---
 
-## Route 2 — `POST api.anthropic.com/v1/messages` — WORKS
+## Route 2 — `POST api.anthropic.com/v1/messages` — WORKS, used through 0.5.10 (observed 2026-08-05)
 
 `HTTP 200`, warm latency ~0.8s (first/cold call was 6.1s).
 

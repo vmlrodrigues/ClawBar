@@ -43,16 +43,16 @@ final class StatusItemController {
         }
 
         if model.needsUsageSetup {
-            plain("Finish setup", .warning, tooltip: "Click to finish setting up ClawBar usage")
+            plain("Sign in", .warning, tooltip: "Click to sign in to Claude")
             return
         }
         switch model.state {
         case .noToken:
-            plain("Set up", .warning, tooltip: "ClawBar needs a token — click to connect")
+            plain("Sign in", .warning, tooltip: "Click to sign in to Claude")
         case .loading:
             plain("…", .normal, tooltip: nil)
         case .needsAuth:
-            plain("Reconnect", .warning, tooltip: model.connectionMessage ?? "Reconnect Claude Code")
+            plain("Sign in", .warning, tooltip: model.connectionMessage ?? ClaudeSession.endedMessage)
         case .failed(let why):
             plain("—", .warning, tooltip: why)
 

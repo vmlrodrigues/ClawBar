@@ -39,7 +39,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
+        Task {
+            _ = try? await model.restoreSavedSignIn()
+            finishLaunching()
+            await model.refresh()
+            if ProcessInfo.processInfo.environment["CLAWBAR_DEBUG"] == "1" {
+                let result = "ClawBar: startup refresh usage=\(model.state == .ok) resetOffers=\(model.resetOffers != nil)\n"
+                FileHandle.standardError.write(Data(result.utf8))
+            }
+        }
+    }
 
+    private func finishLaunching() {
         statusItem = StatusItemController(model: model)
         statusItem.onClick = { [weak self] in self?.togglePopover() }
 
@@ -97,13 +108,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showOnboarding()
         }
         if !model.needsUsageSetup { model.notifier.requestAuthorization() }
-        Task {
-            await model.refresh()
-            if ProcessInfo.processInfo.environment["CLAWBAR_DEBUG"] == "1" {
-                let result = "ClawBar: startup refresh usage=\(model.state == .ok) resetOffers=\(model.resetOffers != nil)\n"
-                FileHandle.standardError.write(Data(result.utf8))
-            }
-        }
         if opensSettings { showSettings() }
     }
 
@@ -254,26 +258,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             raise(existing)
             return
         }
-        let view = ClaudeCodeConnectionSetupView(model: model, onConnect: { [weak self] profile in
-            self?.connectFromOnboarding(profile)
-        })
+        let view = ClaudeSignInView(model: model,
+                                    onSignIn: { [weak self] in self?.signInFromOnboarding() },
+                                    onCancel: { [weak self] in self?.cancelSignIn() })
         let host = NSHostingController(rootView: view)
         host.sizingOptions = [.preferredContentSize]
-        onboardingWindow = presentWindow(title: "\(CurrentBuild.displayName) Setup", content: host)
+        onboardingWindow = presentWindow(title: "\(CurrentBuild.displayName) Sign In", content: host)
     }
 
-    private func connectFromOnboarding(_ profile: ClaudeCodeUsageClient.Profile?) {
+    private func signInFromOnboarding() {
         guard let window = onboardingWindow, onboardingTask == nil else { return }
         onboardingTask = Task { [weak self, weak window] in
             guard let self, let window, self.onboardingWindow === window, !Task.isCancelled else { return }
-            let connected = await self.model.connectClaudeCode(profile: profile)
-            guard !Task.isCancelled, self.onboardingWindow === window else { return }
-            self.onboardingTask = nil
-            if connected {
-                window.close()
+            let signedIn: Bool
+            do {
+                if try await self.model.restoreSavedSignIn() {
+                    signedIn = true
+                } else {
+                    signedIn = await self.model.signIn()
+                }
+            } catch {
+                signedIn = false
+            }
+            if self.onboardingWindow === window {
+                if !Task.isCancelled { self.onboardingTask = nil }
+                if signedIn { window.close() }
+            }
+            if signedIn, self.model.isSignedIn {
                 self.model.notifier.requestAuthorization()
+                Task { [model = self.model] in await model.refresh(queueIfBusy: true, recheckCLIVersion: true) }
             }
         }
+    }
+
+    /// Stops waiting for the browser. Cancelling the task closes the loopback listener.
+    private func cancelSignIn() {
+        onboardingTask?.cancel()
+        onboardingTask = nil
     }
 
     private func showSettings() {

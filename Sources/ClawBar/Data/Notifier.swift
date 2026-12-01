@@ -47,6 +47,7 @@ final class Notifier {
     private let thresholdAlertsEnabled: @MainActor () -> Bool
     private let clock: @MainActor () -> Date
     private let submitNotification: NotificationSubmission
+    private let removeDeliveredNotifications: @MainActor () -> Void
     private var accountVerified = false
     private var forecastAlertKey: String?
     private static let releaseForecastAlertKey = "lastWeeklyForecastAlert"
@@ -73,11 +74,15 @@ final class Notifier {
              } catch {
                  return false
              }
+         },
+         removeDeliveredNotifications: @escaping @MainActor () -> Void = {
+             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
          }) {
         self.defaults = defaults
         self.thresholdAlertsEnabled = thresholdAlertsEnabled
         self.clock = clock
         self.submitNotification = submitNotification
+        self.removeDeliveredNotifications = removeDeliveredNotifications
     }
 
     func useForecastAccount(_ accountKey: String?) {
@@ -105,7 +110,7 @@ final class Notifier {
         thresholdAccount = nil
         cancelForecastDelivery()
         if let forecastAlertKey { defaults.removeObject(forKey: forecastAlertKey) }
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        removeDeliveredNotifications()
     }
 
     func clearThresholdReading() {

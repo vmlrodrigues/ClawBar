@@ -371,7 +371,8 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Refresh usage")
             .accessibilityValue(model.isRefreshing ? "Refreshing" : "")
-            .disabled(model.isRefreshing || !model.hasConnection || (model.manualRefreshAt.map { $0 > now } ?? false))
+            .disabled(model.isRefreshing || model.isSigningIn || model.isSigningOut || !model.hasConnection
+                      || (model.manualRefreshAt.map { $0 > now } ?? false))
             .help("Refresh usage")
         }
         .padding(14)
@@ -379,11 +380,11 @@ struct PopoverView: View {
 
     private var setupPrompt: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Connect Claude Code to see your usage and reset offers.")
+            Text("Sign in through your browser to show your Claude usage.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Finish setup…", action: openOnboarding)
+            Button("Sign In with Claude…", action: openOnboarding)
                 .controlSize(.small)
                 .keyboardShortcut(.defaultAction)
         }
@@ -393,7 +394,7 @@ struct PopoverView: View {
     private var banners: some View {
         switch model.state {
         case .needsAuth:
-            banner(model.connectionMessage ?? "Reconnect Claude Code.", "exclamationmark.triangle.fill", .orange)
+            banner(model.connectionMessage ?? ClaudeSession.endedMessage, "exclamationmark.triangle.fill", .orange)
         case .limited:
             banner("Claude is limiting refreshes. Showing the last reading.", "hand.raised.fill", .orange)
         case .stale(let why):
@@ -411,7 +412,9 @@ struct PopoverView: View {
             }
         }
         if model.needsReconnect {
-            Button("Reconnect…", action: openOnboarding).controlSize(.small)
+            Button("Sign In Again…", action: openOnboarding)
+                .controlSize(.small)
+                .disabled(model.isSigningOut)
         }
         if model.state != .needsAuth, let retry = model.retryAt, retry > now {
             Text("Next attempt after \(clockTime(retry))")

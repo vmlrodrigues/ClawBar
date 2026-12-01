@@ -24,40 +24,54 @@ final class AppModel: ObservableObject {
     }
     var state: LoadState { reading.state }
     @Published private(set) var isRefreshing = false
+    @Published private(set) var isSigningIn = false
     @Published private(set) var retryAt: Date?
     @Published private(set) var serverRetryAt: Date?
     @Published private var signInExpired = false
-    @Published private(set) var usesClaudeCodeCredential: Bool
+    @Published private(set) var isSignedIn: Bool
+    @Published private(set) var isSigningOut = false
     @Published private(set) var connectionMessage: String?
-    @Published private(set) var waitingForKeychainAccess = false
-    @Published private(set) var needsClaudeCodeProfile = false
+    @Published private(set) var signOutMessage: String?
     private let defaults: UserDefaults
     private let historyDirectory: URL
-    private let fetchClaudeCode: (Bool, String?) async throws -> ClaudeCodeUsageClient.Reading
+    private let savedSignIn: () async throws -> ClaudeSession.SavedSignIn
+    private let signInToClaude: () async throws -> Void
+    private let fetchUsage: (Bool) async throws -> ClaudeCodeUsageClient.Reading
+    private let signOutOfClaude: () async throws -> Void
     private let removeLegacyStatusLine: () throws -> Void
     private let clock: () -> Date
     private let channel: BuildChannel
-    private let credentialPreference: String
-    private var profilePreference: String { "\(credentialPreference).service" }
+    /// The browser sign-in has its own key. Leave the old Claude Code connection
+    /// preferences available if the user rolls back to an earlier release.
+    private let signInPreference: String
     // Retry the migration for builds that only checked their current executable path.
     private static let legacyCleanupPreference = "devRemovedLegacyStatusLineFromPriorLocations"
 
     init(channel: BuildChannel = CurrentBuild.channel, defaults: UserDefaults = .standard,
          historyDirectory: URL = UsageLog.directory,
-         fetchClaudeCode: @escaping (Bool, String?) async throws -> ClaudeCodeUsageClient.Reading = ClaudeCodeUsageClient.fetch,
+         savedSignIn: @escaping () async throws -> ClaudeSession.SavedSignIn = AppModel.savedSharedSignIn,
+         signInToClaude: @escaping () async throws -> Void = { try await ClaudeSession.shared.signIn() },
+         fetchUsage: @escaping (Bool) async throws -> ClaudeCodeUsageClient.Reading = {
+             try await ClaudeCodeUsageClient.fetch(recheckCLIVersion: $0)
+         },
+         signOutOfClaude: @escaping () async throws -> Void = AppModel.signOutOfSharedSession,
          removeLegacyStatusLine: @escaping () throws -> Void = { try LegacyClaudeCodeStatusLine.local.removeIfInstalled() },
-         clock: @escaping () -> Date = Date.init) {
+         clock: @escaping () -> Date = Date.init,
+         notifier: Notifier? = nil) {
         self.defaults = defaults
         self.channel = channel
-        credentialPreference = channel == .development ? "devUsesClaudeCodeCredential" : "usesClaudeCodeCredential"
+        signInPreference = channel == .development ? "devSignedInWithClaude" : "signedInWithClaude"
         self.historyDirectory = historyDirectory
-        self.fetchClaudeCode = fetchClaudeCode
+        self.savedSignIn = savedSignIn
+        self.signInToClaude = signInToClaude
+        self.fetchUsage = fetchUsage
+        self.signOutOfClaude = signOutOfClaude
         self.removeLegacyStatusLine = removeLegacyStatusLine
         self.clock = clock
-        notifier = Notifier(defaults: defaults)
+        self.notifier = notifier ?? Notifier(defaults: defaults)
         log = UsageLog(directory: historyDirectory)
-        usesClaudeCodeCredential = defaults.bool(forKey: credentialPreference)
-        if !usesClaudeCodeCredential {
+        isSignedIn = defaults.bool(forKey: signInPreference)
+        if !isSignedIn {
             reading = Reading(state: .noToken)
         }
     }
@@ -68,11 +82,12 @@ final class AppModel: ObservableObject {
     }
     var hasCachedUsage: Bool { reading.cachedUsageCheckedAt.keys.contains { staleUsageCheckedAt($0) != nil } }
     var manualRefreshAt: Date? { signInExpired ? serverRetryAt : retryAt }
-    var needsReconnect: Bool { state == .needsAuth || waitingForKeychainAccess }
+    var needsReconnect: Bool { state == .needsAuth }
     var needsUsageSetup: Bool { !hasConnection }
     private var failures = 0
     private var generation = 0
     private var wakeRefreshPending = false
+    private var needsCLIVersionRecheck = false
     private var previewHasConnection: Bool?
 
     /// Fired whenever anything the status item renders may have changed.
@@ -102,9 +117,47 @@ final class AppModel: ObservableObject {
         return Date().timeIntervalSince(snapshot.fetchedAt) <= ProjectionHistory.freshnessInterval
     }
 
-    var hasConnection: Bool { previewHasConnection ?? usesClaudeCodeCredential }
+    var hasConnection: Bool { previewHasConnection ?? isSignedIn }
 
-    var canPoll: Bool { usesClaudeCodeCredential }
+    var canPoll: Bool { isSignedIn && !isSigningIn && !isSigningOut }
+
+    /// Reconciles the preference with Keychain. Returns true when an approval is recovered.
+    @discardableResult
+    func restoreSavedSignIn() async throws -> Bool {
+        guard !isRefreshing, !isSigningIn, !isSigningOut else { return false }
+        let requestGeneration = generation
+        let saved: ClaudeSession.SavedSignIn
+        do {
+            saved = try await savedSignIn()
+        } catch {
+            if !Task.isCancelled, generation == requestGeneration, !isSigningIn, !isSigningOut {
+                connectionMessage = "ClawBar couldn’t check its saved sign-in in Keychain. Try again."
+                onChange?()
+            }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard generation == requestGeneration, !isRefreshing, !isSigningIn, !isSigningOut else { return false }
+        connectionMessage = nil
+        switch saved {
+        case .active where !isSignedIn:
+            defaults.set(true, forKey: signInPreference)
+            isSignedIn = true
+            clearCachedReading()
+            onChange?()
+            return true
+        case .missing where isSignedIn:
+            defaults.removeObject(forKey: signInPreference)
+            isSignedIn = false
+            signInExpired = false
+            signOutMessage = nil
+            clearCachedReading(state: .noToken)
+            onChange?()
+            return false
+        default:
+            return false
+        }
+    }
 
     func staleUsageCheckedAt(_ meter: UsageMeter) -> Date? {
         guard (reading.snapshot?[keyPath: meter.keyPath]?.resetsAt ?? .distantPast) > clock() else { return nil }
@@ -126,11 +179,16 @@ final class AppModel: ObservableObject {
             .filter { $0.resetsAt > Date() }.map(\.percent).max() ?? 0
     }
 
-    func refresh(queueIfBusy: Bool = false, onDemand: Bool = false) async {
-        if isRefreshing {
-            if queueIfBusy { wakeRefreshPending = true }
+    func refresh(queueIfBusy: Bool = false, onDemand: Bool = false, recheckCLIVersion: Bool = false) async {
+        guard !isSigningOut else { return }
+        if isRefreshing || isSigningIn {
+            if queueIfBusy {
+                wakeRefreshPending = true
+                needsCLIVersionRecheck = needsCLIVersionRecheck || recheckCLIVersion
+            }
             return
         }
+        needsCLIVersionRecheck = needsCLIVersionRecheck || recheckCLIVersion
         let requestGeneration = generation
         var ignoreLocalBackoff = onDemand && signInExpired
         repeat {
@@ -140,33 +198,59 @@ final class AppModel: ObservableObject {
         } while generation == requestGeneration && wakeRefreshPending
     }
 
-    func connectClaudeCode(profile: ClaudeCodeUsageClient.Profile? = nil) async -> Bool {
-        guard !Task.isCancelled, !isRefreshing, (serverRetryAt ?? .distantPast) <= clock() else { return false }
+    /// Returns once browser sign-in is saved, so setup can close before fetching usage.
+    func signIn() async -> Bool {
+        guard !Task.isCancelled, !isRefreshing, !isSigningIn, !isSigningOut,
+              (serverRetryAt ?? .distantPast) <= clock() else { return false }
         let requestGeneration = generation
-        await refreshOnce(allowInteraction: true, profile: profile)
-        guard generation == requestGeneration else { return false }
-        if wakeRefreshPending {
-            wakeRefreshPending = false
-            // A wake refresh belongs to the app, even if the setup window cancelled Connect.
-            Task { [weak self] in
-                guard let self, self.generation == requestGeneration else { return }
-                await self.refresh(queueIfBusy: true)
+        isSigningIn = true
+        connectionMessage = nil
+        onChange?()
+        var connected = false
+        defer {
+            if generation == requestGeneration {
+                isSigningIn = false
+                onChange?()
+                if wakeRefreshPending, !connected {
+                    wakeRefreshPending = false
+                    // A wake refresh belongs to the app, even if setup was cancelled.
+                    Task { [weak self] in
+                        guard let self, self.generation == requestGeneration else { return }
+                        await self.refresh(queueIfBusy: true)
+                    }
+                }
             }
         }
-        return !Task.isCancelled && state == .ok
+        do {
+            try await signInToClaude()
+            guard generation == requestGeneration else { return false }
+            // Keep a saved sign-in even if the window closes as the browser returns.
+            defaults.set(true, forKey: signInPreference)
+            isSignedIn = true
+            connected = true
+            signOutMessage = nil
+            signInExpired = false
+            failures = 0
+            retryAt = nil
+            serverRetryAt = nil
+            clearCachedReading()
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard !Task.isCancelled, generation == requestGeneration else { return false }
+            recordFailure(error)
+            return false
+        }
     }
 
-    private func refreshOnce(allowInteraction: Bool = false, profile: ClaudeCodeUsageClient.Profile? = nil,
-                             ignoreLocalBackoff: Bool = false) async {
-        let deadline = allowInteraction || ignoreLocalBackoff ? serverRetryAt : retryAt
-        guard !Task.isCancelled, (deadline ?? .distantPast) <= clock() else { return }
-        guard allowInteraction || usesClaudeCodeCredential else { return }
+    private func refreshOnce(ignoreLocalBackoff: Bool) async {
+        let deadline = ignoreLocalBackoff ? serverRetryAt : retryAt
+        guard !Task.isCancelled, canPoll, (deadline ?? .distantPast) <= clock() else { return }
 
-        if let selected = profile?.service, let current = lastCredential, selected != current.service {
-            clearCachedReading()
-        }
         isRefreshing = true
-        if allowInteraction { connectionMessage = nil }
+        let recheckCLIVersion = needsCLIVersionRecheck
+        needsCLIVersionRecheck = false
         let requestGeneration = generation
         onChange?()
         defer {
@@ -177,77 +261,41 @@ final class AppModel: ObservableObject {
         }
 
         do {
-            if usesClaudeCodeCredential { cleanUpLegacyStatusLine() }
-            // Before profile selection existed, approval was for the default service only.
-            let saved = usesClaudeCodeCredential
-                ? defaults.string(forKey: profilePreference) ?? ClaudeCodeUsageClient.keychainService
-                : nil
-            let service = profile?.service ?? saved
-            let fresh = try await fetchClaudeCode(allowInteraction, service)
+            cleanUpLegacyStatusLine()
+            let fresh = try await fetchUsage(recheckCLIVersion)
             guard !Task.isCancelled, generation == requestGeneration else { return }
-            if let credential = fresh.credential, defaults.string(forKey: profilePreference) != credential.service {
-                defaults.set(credential.service, forKey: profilePreference)
-            }
-            if !usesClaudeCodeCredential {
-                defaults.set(true, forKey: credentialPreference)
-                usesClaudeCodeCredential = true
-                cleanUpLegacyStatusLine()
-            }
             useForecastAccount(fresh.account)
             connectionMessage = nil
-            waitingForKeychainAccess = false
-            needsClaudeCodeProfile = false
             signInExpired = false
             record(fresh)
         } catch is CancellationError {
             return
-        } catch is ClaudeCodeUsageClient.KeychainAccessError {
-            guard !Task.isCancelled, generation == requestGeneration else { return }
-            backOff(until: nil)
-            signInExpired = false
-            waitingForKeychainAccess = usesClaudeCodeCredential
-            let message = allowInteraction
-                ? "Keychain access wasn’t granted. Choose Always Allow if macOS asks when you connect again."
-                : "ClawBar can’t access your Claude Code sign-in. Reconnect if Keychain access doesn’t resume."
-            connectionMessage = message
-            if snapshot != nil {
-                // Keep the entire last successful reading, including the offer inventory.
-                reading.state = .stale(message)
-            } else {
-                reading.state = usesClaudeCodeCredential ? .needsAuth : .noToken
-            }
-        } catch let error as FetchError {
-            guard !Task.isCancelled, generation == requestGeneration else { return }
-            backOff(until: error.retryAt, serverLimited: error.kind == .limited)
-            signInExpired = error.kind == .expired
-            connectionMessage = error.message
-            waitingForKeychainAccess = false
-            if let credential = error.credential, credential != lastCredential { clearCachedReading() }
-            switch error.kind {
-            case .auth:
-                clearCachedReading(state: needsUsageSetup ? .noToken : .needsAuth)
-            case .expired:
-                if let expired = error.credential, expired == lastCredential {
-                    reading.state = .needsAuth
-                } else {
-                    clearCachedReading(state: needsUsageSetup ? .noToken : .needsAuth)
-                }
-            case .chooseProfile:
-                needsClaudeCodeProfile = true
-                clearCachedReading(state: needsUsageSetup ? .noToken : .needsAuth)
-            case .limited:
-                reading.state = snapshot == nil ? .failed(error.message) : .limited
-            case .other:
-                reading.state = snapshot == nil ? .failed(error.message) : .stale(error.message)
-            }
         } catch {
             guard !Task.isCancelled, generation == requestGeneration else { return }
-            backOff(until: nil)
-            signInExpired = false
-            let message = "ClawBar couldn’t reach Anthropic. Try again."
-            connectionMessage = message
-            waitingForKeychainAccess = false
-            reading.state = snapshot == nil ? .failed(message) : .stale(message)
+            recordFailure(error)
+        }
+    }
+
+    private func recordFailure(_ failure: Error) {
+        let error = (failure as? FetchError)
+            ?? FetchError(kind: .other, message: "ClawBar couldn’t reach Anthropic. Try again.")
+        backOff(until: error.retryAt, serverLimited: error.kind == .limited)
+        signInExpired = error.kind == .expired
+        connectionMessage = error.message
+        if let credential = error.credential, credential != lastCredential { clearCachedReading() }
+        switch error.kind {
+        case .auth:
+            clearCachedReading(state: needsUsageSetup ? .noToken : .needsAuth)
+        case .expired:
+            if let expired = error.credential, expired == lastCredential {
+                reading.state = .needsAuth
+            } else {
+                clearCachedReading(state: needsUsageSetup ? .noToken : .needsAuth)
+            }
+        case .limited:
+            reading.state = snapshot == nil ? .failed(error.message) : .limited
+        case .other:
+            reading.state = snapshot == nil ? .failed(error.message) : .stale(error.message)
         }
     }
 
@@ -321,22 +369,43 @@ final class AppModel: ObservableObject {
         notifier.evaluateWeeklyForecast(weekly, snapshot: fresh)
     }
 
-    func disconnect() {
-        defaults.removeObject(forKey: credentialPreference)
-        defaults.removeObject(forKey: profilePreference)
-        usesClaudeCodeCredential = false
+    nonisolated static func savedSharedSignIn() async throws -> ClaudeSession.SavedSignIn {
+        try await ClaudeSession.shared.savedSignIn()
+    }
+
+    nonisolated static func signOutOfSharedSession() async throws {
+        try await ClaudeSession.shared.signOut()
+    }
+
+    func disconnect() async {
+        guard isSignedIn, !isSigningOut else { return }
+        isSigningOut = true
+        signOutMessage = nil
+        onChange?()
+        defer {
+            isSigningOut = false
+            onChange?()
+        }
+        do {
+            try await signOutOfClaude()
+        } catch {
+            signOutMessage = "ClawBar couldn’t remove its sign-in from the Keychain. Try Sign Out again."
+            return
+        }
+
+        defaults.removeObject(forKey: signInPreference)
+        isSignedIn = false
         connectionMessage = nil
-        waitingForKeychainAccess = false
-        needsClaudeCodeProfile = false
         signInExpired = false
         clearConnectionState()
         clearCachedReading(state: .noToken)
-        onChange?()
     }
 
     private func clearConnectionState() {
         generation += 1 // An old in-flight response cannot restore a removed/replaced account.
         wakeRefreshPending = false
+        needsCLIVersionRecheck = false
+        isSigningIn = false
         isRefreshing = false
         retryAt = serverRetryAt.flatMap { $0 > clock() ? $0 : nil }
         failures = 0

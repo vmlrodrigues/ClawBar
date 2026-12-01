@@ -63,12 +63,12 @@ final class ClaudeCodeUsageTests: XCTestCase {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let checkedAt = Date()
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let signedIn = Self.reading(at: checkedAt, credential: credential)
         var response = signedIn
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in response }, removeLegacyStatusLine: {})
-        let connected = await model.connectClaudeCode()
+                             signInToClaude: {}, fetchUsage: { _ in response }, removeLegacyStatusLine: {})
+        let connected = await signInAndRefresh(model)
         XCTAssertTrue(connected)
 
         let reset = ISO8601DateFormatter().string(from: checkedAt.addingTimeInterval(86_400))
@@ -106,7 +106,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
         response = signedIn
         await model.refresh()
         XCTAssertEqual(model.resetOffers?.first?.remaining, 1)
-        let replacement = Client.CredentialIdentity(service: Client.keychainService, accessToken: "replacement")
+        let replacement = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "replacement")
         response = try Client.decode(Data("{\(windows)}".utf8), now: checkedAt.addingTimeInterval(300),
                                      credential: replacement)
         await model.refresh()
@@ -137,13 +137,13 @@ final class ClaudeCodeUsageTests: XCTestCase {
         defer { fixture.remove() }
         let checkedAt = Date()
         let reset = checkedAt.addingTimeInterval(3_600)
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let signedIn = Self.reading(at: checkedAt, reset: reset, utilization: 0.47, credential: credential)
         var response = signedIn
         var now = checkedAt
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in response }, clock: { now })
-        _ = await model.connectClaudeCode()
+                             signInToClaude: {}, fetchUsage: { _ in response }, clock: { now })
+        _ = await signInAndRefresh(model)
 
         let dates = ISO8601DateFormatter()
         let body = """
@@ -175,7 +175,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
         defer { fixture.remove() }
         let now = Date()
         let reset = ISO8601DateFormatter().string(from: now.addingTimeInterval(3_600))
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let baseline = """
             {"five_hour":{"utilization":25,"resets_at":"\(reset)"},
              "seven_day":{"utilization":47,"resets_at":"\(reset)"}}
@@ -183,8 +183,8 @@ final class ClaudeCodeUsageTests: XCTestCase {
         let initial = try Client.decode(Data(baseline.utf8), now: now, credential: credential)
         var response = initial
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in response }, clock: { now })
-        let connected = await model.connectClaudeCode()
+                             signInToClaude: {}, fetchUsage: { _ in response }, clock: { now })
+        let connected = await signInAndRefresh(model)
         XCTAssertTrue(connected)
 
         let cases: [(cleared: UsageMeter, retained: UsageMeter, body: String)] = [
@@ -204,22 +204,6 @@ final class ClaudeCodeUsageTests: XCTestCase {
             XCTAssertEqual(model.snapshot?[keyPath: retained.keyPath], initial.snapshot[keyPath: retained.keyPath])
             XCTAssertEqual(model.staleUsageCheckedAt(retained), now)
         }
-    }
-
-    func testCredentialLookupRequiresAnUnambiguousProfile() throws {
-        typealias Client = ClaudeCodeUsageClient
-        let standard = Client.Profile.standard.service
-        let secondary = Client.Profile.directory("/tmp/claude-secondary").service
-        XCTAssertEqual(secondary, "Claude Code-credentials-440769bf")
-        XCTAssertEqual(Client.Profile.configured(in: ["CLAUDE_CONFIG_DIR": "/tmp/claude-secondary"])?.service, secondary)
-        XCTAssertEqual(Client.Profile.configured(in: ["CLAUDE_CONFIG_DIR": "/tmp/claude-secondary",
-                                                       "CLAUDE_SECURESTORAGE_CONFIG_DIR": ""]), .standard)
-        XCTAssertEqual(try Client.selectCredentialService(from: [secondary, "Other Service"], requested: nil), secondary)
-        XCTAssertEqual(try Client.selectCredentialService(from: [standard, secondary], requested: secondary), secondary)
-        XCTAssertThrowsError(try Client.selectCredentialService(from: [standard, secondary], requested: nil))
-        XCTAssertThrowsError(try Client.selectCredentialService(from: [secondary, secondary], requested: secondary))
-        XCTAssertThrowsError(try Client.selectCredentialService(from: [standard], requested: secondary))
-        XCTAssertThrowsError(try Client.selectCredentialService(from: ["Other Service"], requested: "Other Service"))
     }
 
     func testMigrationRemovesOnlyThePreviousClawBarStatusLine() throws {
@@ -259,7 +243,8 @@ final class ClaudeCodeUsageTests: XCTestCase {
         var interactions: [Bool] = []
         var cleanupAttempts = 0
         func launch() -> AppModel {
-            AppModel(defaults: fixture.defaults, historyDirectory: fixture.directory, fetchClaudeCode: { interactive, _ in
+            AppModel(channel: .development, defaults: fixture.defaults, historyDirectory: fixture.directory,
+                     signInToClaude: {}, fetchUsage: { interactive in
                 interactions.append(interactive)
                 return Self.reading(at: Date())
             }, removeLegacyStatusLine: {
@@ -272,7 +257,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
         XCTAssertTrue(upgrade.needsUsageSetup)
         await upgrade.refresh()
         XCTAssertTrue(interactions.isEmpty)
-        let connected = await upgrade.connectClaudeCode()
+        let connected = await signInAndRefresh(upgrade)
         XCTAssertTrue(connected)
         XCTAssertFalse(upgrade.needsUsageSetup)
         XCTAssertEqual(cleanupAttempts, 1)
@@ -288,150 +273,109 @@ final class ClaudeCodeUsageTests: XCTestCase {
         XCTAssertEqual(fixture.defaults.string(forKey: "barMode"), "weekly")
     }
 
-    @MainActor func testPublicUpgradeExplainsBeforeCredentialReadAndRemembersApproval() async throws {
+    @MainActor func testUpgradeFromBorrowedCredentialRequiresSignInAndRemembersIt() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         fixture.defaults.set("weekly", forKey: "barMode")
         fixture.defaults.set(37, forKey: "popoverHotKeyCode")
-        fixture.defaults.set(true, forKey: "devUsesClaudeCodeCredential")
+        // What the build that borrowed Claude Code's Keychain item left behind. That
+        // approval says nothing about ClawBar's own sign-in, so it must not count.
+        fixture.defaults.set(true, forKey: "usesClaudeCodeCredential")
+        fixture.defaults.set("Claude Code-credentials", forKey: "usesClaudeCodeCredential.service")
         let now = Date()
         let expiry = now.addingTimeInterval(86_400)
         var allowAccess = false
+        var ownSignIn = ClaudeSession.SavedSignIn.missing
         var reads: [Bool] = []
         func launch() -> AppModel {
             AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                     fetchClaudeCode: { interactive, _ in
+                     savedSignIn: { ownSignIn },
+                     signInToClaude: {
+                guard allowAccess else { throw FetchError(kind: .auth, message: "The sign-in was declined.") }
+                ownSignIn = .active
+            }, fetchUsage: { interactive in
                 reads.append(interactive)
-                guard allowAccess else { throw ClaudeCodeUsageClient.KeychainAccessError() }
                 return Self.reading(at: now, reset: expiry)
             }, removeLegacyStatusLine: { XCTFail("Dev-only hook cleanup ran in release") })
         }
 
         let upgraded = launch()
+        let recovered = try await upgraded.restoreSavedSignIn()
+        XCTAssertFalse(recovered)
         XCTAssertTrue(upgraded.needsUsageSetup)
+        XCTAssertTrue(fixture.defaults.bool(forKey: "usesClaudeCodeCredential"))
+        XCTAssertEqual(fixture.defaults.string(forKey: "usesClaudeCodeCredential.service"), "Claude Code-credentials")
         await upgraded.refresh()
         XCTAssertTrue(reads.isEmpty)
-        let denied = await upgraded.connectClaudeCode()
+        let denied = await upgraded.signIn()
         XCTAssertFalse(denied)
         XCTAssertTrue(upgraded.needsUsageSetup)
-        XCTAssertFalse(fixture.defaults.bool(forKey: "usesClaudeCodeCredential"))
+        XCTAssertFalse(fixture.defaults.bool(forKey: "signedInWithClaude"))
+        XCTAssertTrue(reads.isEmpty)
 
         allowAccess = true
-        let connected = await upgraded.connectClaudeCode()
+        let connected = await signInAndRefresh(upgraded)
         XCTAssertTrue(connected)
         XCTAssertEqual(upgraded.resetOffers?.first?.remaining, 1)
         XCTAssertEqual(upgraded.resetOffers?.first?.expiresAt, expiry)
         let restarted = launch()
+        try await restarted.restoreSavedSignIn()
         XCTAssertFalse(restarted.needsUsageSetup)
         await restarted.refresh()
         XCTAssertEqual(restarted.resetOffers?.first?.expiresAt, expiry)
-        XCTAssertEqual(reads, [true, true, false])
+        XCTAssertEqual(reads, [true, false])
+        XCTAssertTrue(fixture.defaults.bool(forKey: "usesClaudeCodeCredential"))
+        XCTAssertEqual(fixture.defaults.string(forKey: "usesClaudeCodeCredential.service"), "Claude Code-credentials")
         XCTAssertEqual(fixture.defaults.string(forKey: "barMode"), "weekly")
         XCTAssertEqual(fixture.defaults.integer(forKey: "popoverHotKeyCode"), 37)
     }
 
-    @MainActor func testLostKeychainAccessOffersReconnectWithCachedUsage() async throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let credential = ClaudeCodeUsageClient.CredentialIdentity(service: "fixture", accessToken: "fixture")
-        let cached = Self.reading(at: Date(), credential: credential)
-        var canReadKeychain = true
-        var interactions: [Bool] = []
-        let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { interactive, _ in
-            interactions.append(interactive)
-            guard canReadKeychain else { throw ClaudeCodeUsageClient.KeychainAccessError() }
-            return cached
-        })
+    @MainActor func testSavedSignInCheckCanRetryAfterAKeychainError() async throws {
+        for wasSignedIn in [false, true] {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            fixture.defaults.set(wasSignedIn, forKey: "signedInWithClaude")
+            var keychainAvailable = false
+            let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
+                                 savedSignIn: {
+                if !keychainAvailable { throw CocoaError(.fileReadNoPermission) }
+                return .active
+            }, signInToClaude: { XCTFail("Checking Keychain must not open the browser") })
 
-        let connected = await model.connectClaudeCode()
-        XCTAssertTrue(connected)
-        XCTAssertFalse(model.needsReconnect)
-        canReadKeychain = false
-        await model.refresh()
-        XCTAssertTrue(model.waitingForKeychainAccess)
-        XCTAssertTrue(model.needsReconnect)
-        XCTAssertEqual(model.snapshot, cached.snapshot)
-        XCTAssertEqual(model.resetOffers?.first?.remaining, 1)
+            do {
+                try await model.restoreSavedSignIn()
+                XCTFail("The Keychain read should fail")
+            } catch is CocoaError {
+            }
+            XCTAssertEqual(model.isSignedIn, wasSignedIn)
+            XCTAssertEqual(fixture.defaults.bool(forKey: "signedInWithClaude"), wasSignedIn)
+            XCTAssertNotNil(model.connectionMessage)
 
-        canReadKeychain = true
-        let reconnected = await model.connectClaudeCode()
-        XCTAssertTrue(reconnected)
-        XCTAssertFalse(model.needsReconnect)
-        XCTAssertEqual(interactions, [true, false, true])
-    }
-
-    @MainActor func testExplicitProfileIsUsedSilentlyAfterRestart() async throws {
-        typealias Client = ClaudeCodeUsageClient
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let profile = Client.Profile.directory("/tmp/claude-secondary")
-        let credential = Client.CredentialIdentity(service: profile.service, accessToken: "secondary-fixture")
-        var requests: [(Bool, String?)] = []
-        func launch() -> AppModel {
-            AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory, fetchClaudeCode: { interactive, service in
-                requests.append((interactive, service))
-                guard service == profile.service else {
-                    throw FetchError(kind: .chooseProfile, message: "Multiple Claude Code sign-ins")
-                }
-                return Self.reading(at: Date(), credential: credential)
-            })
+            keychainAvailable = true
+            let restored = try await model.restoreSavedSignIn()
+            XCTAssertEqual(restored, !wasSignedIn)
+            XCTAssertFalse(model.needsUsageSetup)
+            XCTAssertNil(model.connectionMessage)
         }
-
-        let model = launch()
-        let automatic = await model.connectClaudeCode()
-        XCTAssertFalse(automatic)
-        XCTAssertTrue(model.needsClaudeCodeProfile)
-        let chosen = await model.connectClaudeCode(profile: profile)
-        XCTAssertTrue(chosen)
-        XCTAssertFalse(model.needsClaudeCodeProfile)
-        await launch().refresh()
-        XCTAssertEqual(requests.map(\.0), [true, true, false])
-        XCTAssertEqual(requests.map(\.1), [nil, profile.service, profile.service])
-    }
-
-    @MainActor func testLegacyApprovalDoesNotAuthorizeACustomProfile() async throws {
-        typealias Client = ClaudeCodeUsageClient
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        fixture.defaults.set(true, forKey: "usesClaudeCodeCredential")
-        let custom = Client.Profile.directory("/tmp/claude-secondary")
-        var requests: [(Bool, String?)] = []
-        let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { interactive, service in
-            requests.append((interactive, service))
-            let selected = try Client.selectCredentialService(from: [custom.service], requested: service)
-            return Self.reading(at: Date(), credential: .init(service: selected, accessToken: "fixture"))
-        })
-        await model.refresh()
-        XCTAssertTrue(model.needsClaudeCodeProfile)
-        XCTAssertNil(model.snapshot)
-        XCTAssertNil(fixture.defaults.string(forKey: "usesClaudeCodeCredential.service"))
-
-        let connected = await model.connectClaudeCode(profile: custom)
-        XCTAssertTrue(connected)
-        XCTAssertEqual(requests.map(\.0), [false, true])
-        XCTAssertEqual(requests.map(\.1), [Client.keychainService, custom.service])
-        XCTAssertEqual(fixture.defaults.string(forKey: "usesClaudeCodeCredential.service"), custom.service)
     }
 
     @MainActor func testRateLimitForAReplacementCredentialDiscardsPreviousOffers() async throws {
         typealias Client = ClaudeCodeUsageClient
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let original = Client.CredentialIdentity(service: Client.keychainService, accessToken: "original")
-        let replacement = Client.CredentialIdentity(service: Client.keychainService, accessToken: "replacement")
+        let original = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "original")
+        let replacement = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "replacement")
         var now = Date()
         var failureCredential: Client.CredentialIdentity?
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in
+                             signInToClaude: {}, fetchUsage: { _ in
             if let failureCredential {
                 return try Client.decode(Data(), statusCode: 429, retryAfter: "600", now: now,
                                          credential: failureCredential)
             }
             return Self.reading(at: now, credential: original)
         }, clock: { now })
-        _ = await model.connectClaudeCode()
+        _ = await signInAndRefresh(model)
         failureCredential = original
         await model.refresh()
         XCTAssertEqual(model.resetOffers?.first?.remaining, 1)
@@ -453,21 +397,21 @@ final class ClaudeCodeUsageTests: XCTestCase {
         typealias Client = ClaudeCodeUsageClient
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let first = Client.CredentialIdentity(service: Client.keychainService, accessToken: "first-fixture")
-        let renewed = Client.CredentialIdentity(service: Client.keychainService, accessToken: "renewed-fixture")
+        let first = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "first-fixture")
+        let renewed = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "renewed-fixture")
         let checkedAt = Date()
         var clock = checkedAt
         var current = first
         var expired = false
         var requests: [Bool] = []
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { interactive, _ in
+                             signInToClaude: {}, fetchUsage: { interactive in
             requests.append(interactive)
             if expired { throw FetchError(kind: .expired, message: "Sign-in expired", credential: current) }
             return Self.reading(at: clock, credential: current)
         }, clock: { clock })
 
-        _ = await model.connectClaudeCode()
+        _ = await signInAndRefresh(model)
         expired = true
         await model.refresh()
         XCTAssertEqual(model.state, .needsAuth)
@@ -492,20 +436,20 @@ final class ClaudeCodeUsageTests: XCTestCase {
         typealias Client = ClaudeCodeUsageClient
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         var now = Date()
         var expired = false
         var serverDeadline: Date?
         var requests: [Bool] = []
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { interactive, _ in
+                             signInToClaude: {}, fetchUsage: { interactive in
             requests.append(interactive)
             if expired {
                 throw FetchError(kind: .expired, message: "Sign-in expired", retryAt: serverDeadline, credential: credential)
             }
             return Self.reading(at: now, credential: credential)
         }, clock: { now })
-        _ = await model.connectClaudeCode()
+        _ = await signInAndRefresh(model)
         expired = true
         await model.refresh()
         XCTAssertGreaterThan(try XCTUnwrap(model.retryAt), now)
@@ -543,17 +487,17 @@ final class ClaudeCodeUsageTests: XCTestCase {
         var clock = now
         var error: Error?
         let model = AppModel(defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in
+                             signInToClaude: {}, fetchUsage: { _ in
             if let error { throw error }
             return Self.reading(at: now)
         }, removeLegacyStatusLine: {}, clock: { clock })
-        _ = await model.connectClaudeCode()
+        _ = await signInAndRefresh(model)
         XCTAssertNil(model.staleResetOffersCheckedAt)
 
         for failure in [FetchError(kind: .limited, message: "429"), FetchError(kind: .other, message: "503"),
                         URLError(.timedOut)] as [Error] {
             error = failure
-            _ = await model.connectClaudeCode()
+            await model.refresh()
             XCTAssertEqual(model.snapshot?.fetchedAt, now)
             XCTAssertEqual(model.resetOffers?.first?.remaining, 1)
             XCTAssertEqual(model.staleResetOffersCheckedAt, now)
@@ -561,10 +505,10 @@ final class ClaudeCodeUsageTests: XCTestCase {
         }
 
         error = nil
-        _ = await model.connectClaudeCode()
+        await model.refresh()
         XCTAssertNil(model.staleResetOffersCheckedAt)
         error = FetchError(kind: .auth, message: "Expired")
-        _ = await model.connectClaudeCode()
+        await model.refresh()
         XCTAssertNil(model.resetOffers)
     }
 
@@ -574,50 +518,128 @@ final class ClaudeCodeUsageTests: XCTestCase {
         var now = Date()
         let deadline = now.addingTimeInterval(20)
         var attempts = 0
-        let model = AppModel(defaults: fixture.defaults, historyDirectory: fixture.directory, fetchClaudeCode: { _, _ in
+        let model = AppModel(defaults: fixture.defaults, historyDirectory: fixture.directory, signInToClaude: {
             attempts += 1
             if attempts == 1 {
                 throw FetchError(kind: .limited, message: "429", retryAt: deadline)
             }
-            if attempts == 2 { throw ClaudeCodeUsageClient.KeychainAccessError() }
+            if attempts == 2 { throw FetchError(kind: .auth, message: "The sign-in was declined.") }
+        }, fetchUsage: { _ in
             return Self.reading(at: now)
         }, removeLegacyStatusLine: {}, clock: { now })
 
-        let limited = await model.connectClaudeCode()
+        let limited = await model.signIn()
         XCTAssertFalse(limited)
         XCTAssertEqual(model.serverRetryAt, deadline)
-        let blocked = await model.connectClaudeCode()
+        let blocked = await model.signIn()
         XCTAssertFalse(blocked)
         XCTAssertEqual(attempts, 1)
 
         now = deadline
-        let denied = await model.connectClaudeCode()
+        let denied = await model.signIn()
         XCTAssertFalse(denied)
         XCTAssertEqual(attempts, 2)
         XCTAssertGreaterThan(try XCTUnwrap(model.retryAt), now)
-        let recovered = await model.connectClaudeCode()
+        let recovered = await model.signIn()
         XCTAssertTrue(recovered)
         XCTAssertEqual(attempts, 3)
         XCTAssertNil(model.serverRetryAt)
     }
 
-    @MainActor func testClosingSetupDoesNotSaveALateApproval() async throws {
-        typealias Client = ClaudeCodeUsageClient
+    @MainActor func testFirstUsageFailureKeepsTheSignInAndRetriesWithoutTheBrowser() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
-        let response = Self.reading(at: Date(), credential: credential)
-        let (attempts, started) = AsyncStream<CheckedContinuation<Client.Reading, Never>>.makeStream()
+        var now = Date()
+        let deadline = now.addingTimeInterval(90)
+        var approvals = 0
+        var checks: [Bool] = []
+        func launch() -> AppModel {
+            AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
+                     signInToClaude: { approvals += 1 }, fetchUsage: { recheckCLIVersion in
+                checks.append(recheckCLIVersion)
+                if checks.count == 1 {
+                    throw FetchError(kind: .limited, message: "429", retryAt: deadline)
+                }
+                return Self.reading(at: now)
+            }, clock: { now })
+        }
+
+        let model = launch()
+        let connected = await model.signIn()
+        XCTAssertTrue(connected)
+        XCTAssertFalse(model.needsUsageSetup)
+        XCTAssertFalse(model.isSigningIn)
+        XCTAssertEqual(model.state, .loading)
+        XCTAssertTrue(checks.isEmpty, "Setup can close before the first usage check starts.")
+        XCTAssertTrue(model.canPoll)
+        XCTAssertTrue(fixture.defaults.bool(forKey: "signedInWithClaude"))
+        await model.refresh(recheckCLIVersion: true)
+        XCTAssertEqual(model.state, .failed("429"))
+        XCTAssertEqual(model.retryAt, deadline)
+        await model.refresh()
+        XCTAssertEqual(checks, [true])
+
+        now = deadline
+        await model.refresh()
+        XCTAssertEqual(model.state, .ok)
+        XCTAssertEqual(model.resetOffers?.first?.remaining, 1)
+
+        let restarted = launch()
+        XCTAssertFalse(restarted.needsUsageSetup)
+        await restarted.refresh()
+        XCTAssertEqual(restarted.state, .ok)
+        XCTAssertEqual(approvals, 1)
+        XCTAssertEqual(checks, [true, false, false])
+    }
+
+    @MainActor func testSignOutOnlyClearsTheConnectionAfterKeychainDeletionSucceeds() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let response = Self.reading(at: Date())
+        var deletionAttempts = 0
+        var notificationClears = 0
+        let notifier = Notifier(defaults: fixture.defaults, removeDeliveredNotifications: { notificationClears += 1 })
+        let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
+                             signInToClaude: {}, fetchUsage: { _ in response }, signOutOfClaude: {
+            deletionAttempts += 1
+            if deletionAttempts == 1 { throw CocoaError(.fileWriteNoPermission) }
+        }, notifier: notifier)
+        let connected = await signInAndRefresh(model)
+        XCTAssertTrue(connected)
+
+        await model.disconnect()
+        XCTAssertTrue(model.isSignedIn)
+        XCTAssertTrue(fixture.defaults.bool(forKey: "signedInWithClaude"))
+        XCTAssertEqual(model.snapshot, response.snapshot)
+        XCTAssertFalse(model.isSigningOut)
+        XCTAssertNotNil(model.signOutMessage)
+        XCTAssertEqual(notificationClears, 0)
+
+        await model.disconnect()
+        XCTAssertEqual(deletionAttempts, 2)
+        XCTAssertFalse(model.isSignedIn)
+        XCTAssertTrue(model.needsUsageSetup)
+        XCTAssertFalse(fixture.defaults.bool(forKey: "signedInWithClaude"))
+        XCTAssertFalse(model.canPoll)
+        XCTAssertNil(model.snapshot)
+        XCTAssertNil(model.signOutMessage)
+        XCTAssertEqual(notificationClears, 1)
+    }
+
+    @MainActor func testClosingSetupDoesNotSaveALateApproval() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (attempts, started) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
         var shouldSuspend = true
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in
-            if !shouldSuspend { return response }
-            return await withCheckedContinuation { continuation in
-                started.yield(continuation)
-            }
+                             signInToClaude: {
+            if shouldSuspend { await withCheckedContinuation { started.yield($0) } }
+            try Task.checkCancellation()
+        }, fetchUsage: { _ in
+            Self.reading(at: Date())
         }, removeLegacyStatusLine: {})
         let connection = Task {
-            let connected = await model.connectClaudeCode()
+            let connected = await model.signIn()
             started.finish()
             return connected
         }
@@ -625,18 +647,17 @@ final class ClaudeCodeUsageTests: XCTestCase {
         let pending = await iterator.next()
         let reply = try XCTUnwrap(pending)
         connection.cancel()
-        reply.resume(returning: response)
+        reply.resume()
         let connected = await connection.value
 
         XCTAssertFalse(connected)
         XCTAssertTrue(model.needsUsageSetup)
         XCTAssertFalse(model.isRefreshing)
         XCTAssertNil(model.snapshot)
-        XCTAssertFalse(fixture.defaults.bool(forKey: "usesClaudeCodeCredential"))
-        XCTAssertNil(fixture.defaults.string(forKey: "usesClaudeCodeCredential.service"))
+        XCTAssertFalse(fixture.defaults.bool(forKey: "signedInWithClaude"))
 
         shouldSuspend = false
-        let reconnected = await model.connectClaudeCode()
+        let reconnected = await model.signIn()
         XCTAssertTrue(reconnected)
     }
 
@@ -644,44 +665,73 @@ final class ClaudeCodeUsageTests: XCTestCase {
         typealias Client = ClaudeCodeUsageClient
         let fixture = try Fixture()
         defer { fixture.remove() }
-        fixture.defaults.set(true, forKey: "usesClaudeCodeCredential")
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        fixture.defaults.set(true, forKey: "signedInWithClaude")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let response = Self.reading(at: Date(), credential: credential)
-        let (attempts, started) = AsyncStream<CheckedContinuation<Client.Reading, Never>>.makeStream()
+        let (attempts, started) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
         let silentRead = expectation(description: "The queued wake performs a silent read")
         var interactions: [Bool] = []
         let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { interactive, _ in
+                             signInToClaude: {
+            await withCheckedContinuation { started.yield($0) }
+            try Task.checkCancellation()
+        }, fetchUsage: { interactive in
             interactions.append(interactive)
-            if !interactive {
-                silentRead.fulfill()
-                return response
-            }
-            return await withCheckedContinuation { started.yield($0) }
+            silentRead.fulfill()
+            return response
         })
         let connection = Task {
-            let connected = await model.connectClaudeCode()
+            let connected = await model.signIn()
             started.finish()
             return connected
         }
         var iterator = attempts.makeAsyncIterator()
         let pending = await iterator.next()
         let reply = try XCTUnwrap(pending)
+        XCTAssertTrue(model.isSigningIn)
+        XCTAssertFalse(model.isRefreshing)
         await model.refresh(queueIfBusy: true)
         connection.cancel()
-        reply.resume(returning: response)
+        reply.resume()
         let connected = await connection.value
         XCTAssertFalse(connected)
         await fulfillment(of: [silentRead], timeout: 2)
-        XCTAssertEqual(interactions, [true, false])
+        XCTAssertEqual(interactions, [false])
         XCTAssertEqual(model.snapshot, response.snapshot)
+    }
+
+    @MainActor func testQueuedRefreshKeepsTheExplicitVersionRecheck() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.defaults.set(true, forKey: "signedInWithClaude")
+        let (requests, started) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        var rechecks: [Bool] = []
+        let model = AppModel(channel: .release, defaults: fixture.defaults, historyDirectory: fixture.directory,
+                             fetchUsage: { recheck in
+            rechecks.append(recheck)
+            if rechecks.count == 1 { await withCheckedContinuation { started.yield($0) } }
+            return Self.reading(at: Date())
+        })
+        let poll = Task {
+            defer { started.finish() }
+            await model.refresh()
+        }
+        var iterator = requests.makeAsyncIterator()
+        let pending = await iterator.next()
+        let finish = try XCTUnwrap(pending)
+        await model.refresh(queueIfBusy: true, recheckCLIVersion: true)
+        await model.refresh(queueIfBusy: true)
+        finish.resume()
+        await poll.value
+
+        XCTAssertEqual(rechecks, [false, true])
     }
 
     @MainActor func testThresholdAlertRetriesAfterAuthorizationAndLatchesOnAcceptance() async throws {
         typealias Client = ClaudeCodeUsageClient
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let snapshot = Self.reading(at: Date(), utilization: 0.81).snapshot
         var authorized = false
         var attempts: [String] = []
@@ -710,7 +760,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
 
     @MainActor func testDisablingThresholdAlertsDiscardsPendingAttemptsWithoutLatching() async throws {
         typealias Client = ClaudeCodeUsageClient
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let snapshot = Self.reading(at: Date(), utilization: 0.81).snapshot
         let (deliveries, started) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
         var enabled = true
@@ -772,7 +822,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
 
     @MainActor func testPopoverAcknowledgesPendingThresholdWithoutReposting() async throws {
         typealias Client = ClaudeCodeUsageClient
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
         let now = Date()
         let warned = Self.reading(at: now, utilization: 0.81).snapshot
         let critical = Self.reading(at: now, utilization: 0.96).snapshot
@@ -961,9 +1011,9 @@ final class ClaudeCodeUsageTests: XCTestCase {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let notifier = Notifier(defaults: fixture.defaults)
-        let credential = Client.CredentialIdentity(service: Client.keychainService, accessToken: "fixture")
-        let renewed = Client.CredentialIdentity(service: Client.keychainService, accessToken: "renewed")
-        let replacement = Client.CredentialIdentity(service: Client.keychainService, accessToken: "replacement")
+        let credential = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "fixture")
+        let renewed = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "renewed")
+        let replacement = Client.CredentialIdentity(service: "claude-sign-in", accessToken: "replacement")
         let account = Client.Account(account: .init(uuid: UUID()), organization: .init(uuid: UUID()))
         let time = Date()
         let under = Self.reading(at: time, utilization: 0.79).snapshot
@@ -1002,9 +1052,9 @@ final class ClaudeCodeUsageTests: XCTestCase {
 
         var activeAccount: ClaudeCodeUsageClient.Account? = account
         let model = AppModel(defaults: fixture.defaults, historyDirectory: fixture.directory,
-                             fetchClaudeCode: { _, _ in Self.reading(at: current, reset: reset, account: activeAccount) },
+                             signInToClaude: {}, fetchUsage: { _ in Self.reading(at: current, reset: reset, account: activeAccount) },
                              removeLegacyStatusLine: {})
-        _ = await model.connectClaudeCode()
+        _ = await signInAndRefresh(model)
         XCTAssertEqual(model.weeklyProjection?.usesPriorWeek, true)
         activeAccount = otherAccount
         await model.refresh()
@@ -1050,6 +1100,12 @@ final class ClaudeCodeUsageTests: XCTestCase {
         try write("echo '2.1.327 (Claude Code)'\n")
         let version = await ClaudeCodeUsageClient.probeCLIVersion(at: cli.path, timeout: 3)
         XCTAssertEqual(version, "2.1.327")
+    }
+
+    @MainActor private func signInAndRefresh(_ model: AppModel) async -> Bool {
+        let connected = await model.signIn()
+        if connected { await model.refresh(recheckCLIVersion: true) }
+        return connected
     }
 
     private static func reading(at now: Date, reset: Date? = nil, utilization: Double = 0.04,

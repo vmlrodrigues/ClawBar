@@ -61,11 +61,11 @@ struct SettingsView: View {
         .task {
             if !rendersPreview { await updateNotificationWarning() }
         }
-        .alert("Disconnect Claude Code?", isPresented: $confirmDisconnect) {
+        .alert("Sign out of Claude?", isPresented: $confirmDisconnect) {
             Button("Cancel", role: .cancel) {}
-            Button("Disconnect", role: .destructive) { model.disconnect() }
+            Button("Sign Out", role: .destructive) { Task { await model.disconnect() } }
         } message: {
-            Text("ClawBar will stop checking usage and clear the current readings. Your Claude Code sign-in stays in Keychain.")
+            Text("ClawBar will stop checking usage, clear the current readings and delete its sign-in from the Keychain. Claude Code isn’t affected.")
         }
     }
 
@@ -141,7 +141,7 @@ struct SettingsView: View {
             }
 
             group {
-                settingsRow("Claude connection", detail: "Uses the Claude Code CLI sign-in from Terminal to read usage and reset offers.") {
+                settingsRow("Claude connection", detail: "Sign in through your browser to show your Claude usage.") {
                     Label {
                         Text(connectionLabel)
                     } icon: {
@@ -153,15 +153,18 @@ struct SettingsView: View {
                     Divider()
                     HStack(spacing: 8) {
                         if model.needsUsageSetup || model.needsReconnect {
-                            Button(model.needsUsageSetup ? "Connect…" : "Reconnect…", action: onConnect)
+                            Button(model.needsUsageSetup ? "Sign In…" : "Sign In Again…", action: onConnect)
+                                .disabled(model.isSigningOut)
                         }
                         if model.hasConnection {
-                            Button("Disconnect…") { confirmDisconnect = true }
+                            Button(model.isSigningOut ? "Signing Out…" : "Sign Out…") { confirmDisconnect = true }
+                                .disabled(model.isSigningOut)
                         }
                     }
                     .controlSize(.small)
                 }
                 if let message = model.connectionMessage { warning(message) }
+                if let message = model.signOutMessage { warning(message) }
                 Link("Open Claude Usage", destination: ClaudeCode.usagePage)
                     .font(.system(size: 12))
             }
@@ -283,7 +286,7 @@ struct SettingsView: View {
                     EmptyView()
                 }
                 Divider()
-                settingsRow("Credential storage", detail: "The sign-in stays in Claude Code’s macOS Keychain entry. ClawBar saves no copy.") {
+                settingsRow("Credential storage", detail: "ClawBar keeps its read-only sign-in in its own macOS Keychain item.") {
                     EmptyView()
                 }
             }
@@ -320,11 +323,10 @@ struct SettingsView: View {
     }
 
     private var connectionLabel: String {
-        if model.waitingForKeychainAccess { return "Waiting for Keychain" }
-        if model.state == .needsAuth { return "Reconnect required" }
-        guard model.hasConnection else { return "Not connected" }
+        if model.state == .needsAuth { return "Sign-in needed" }
+        guard model.hasConnection else { return "Not signed in" }
         switch model.state {
-        case .ok: return "Connected"
+        case .ok: return "Signed in"
         case .loading: return "Checking…"
         case .limited: return "Rate limited"
         default: return "Usage unavailable"

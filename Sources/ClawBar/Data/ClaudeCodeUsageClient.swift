@@ -1,11 +1,9 @@
 import CryptoKit
 import Darwin
 import Foundation
-import os
-import Security
 
 struct FetchError: LocalizedError {
-    enum Kind { case auth, expired, chooseProfile, limited, other }
+    enum Kind { case auth, expired, limited, other }
     let kind: Kind
     let message: String
     var retryAt: Date? = nil
@@ -44,28 +42,6 @@ struct LimitResetOffer: Decodable {
 }
 
 enum ClaudeCodeUsageClient {
-    static let keychainService = "Claude Code-credentials"
-
-    enum Profile: Equatable {
-        case standard
-        case directory(String)
-
-        var service: String {
-            guard case .directory(let path) = self else { return keychainService }
-            let normalized = path.precomposedStringWithCanonicalMapping
-            let suffix = SHA256.hash(data: Data(normalized.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
-            return "\(keychainService)-\(suffix)"
-        }
-
-        static func configured(in environment: [String: String]) -> Profile? {
-            if let override = environment["CLAUDE_SECURESTORAGE_CONFIG_DIR"] {
-                return override.isEmpty ? .standard : .directory(override)
-            }
-            guard let directory = environment["CLAUDE_CONFIG_DIR"], !directory.isEmpty else { return nil }
-            return .directory(directory)
-        }
-    }
-
     struct Account: Decodable, Equatable {
         struct Identity: Decodable, Equatable { let uuid: UUID }
         let account: Identity
@@ -104,11 +80,6 @@ enum ClaudeCodeUsageClient {
         }
     }
 
-    struct KeychainAccessError: LocalizedError {
-        var errorDescription: String? { "Keychain access wasn’t available." }
-    }
-
-    private static let credentialQueue = DispatchQueue(label: "ClawBar.ClaudeCodeCredential")
     private static let cliVersionQueue = DispatchQueue(label: "ClawBar.ClaudeCodeVersion", qos: .utility)
     private static let versions = CLIVersions()
     private static let accounts = AccountCache()
@@ -148,15 +119,6 @@ enum ClaudeCodeUsageClient {
         }
     }
 
-    private struct Credential: Decodable {
-        struct OAuth: Decodable {
-            let accessToken: String
-            let expiresAt: Double
-            let scopes: [String]
-        }
-        let claudeAiOauth: OAuth
-    }
-
     private struct Response: Decodable {
         struct Window: Decodable {
             let utilization: Double
@@ -185,7 +147,9 @@ enum ClaudeCodeUsageClient {
                 let fields = try decoder.container(keyedBy: CodingKeys.self)
                 let eligible = try fields.decode(Bool.self, forKey: .eligible)
                 let reason = try fields.decodeIfPresent(String.self, forKey: .ineligibleReason)
-                if reason == "unavailable" {
+                // "surface" is observed when the client is not claude-cli. It says the
+                // offers were withheld from this caller, not that the account has none.
+                if reason == "unavailable" || reason == "surface" {
                     offers = nil
                     return
                 }
@@ -240,15 +204,6 @@ enum ClaudeCodeUsageClient {
         }
     }
 
-    private final class DirectRequest: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest,
-                        completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
@@ -258,42 +213,60 @@ enum ClaudeCodeUsageClient {
         return URLSession(configuration: config)
     }()
 
-    static func fetch(allowInteraction: Bool = false, service: String? = nil) async throws -> Reading {
-        guard let version = await versions.resolve(recheck: allowInteraction) else {
-            let message = ClaudeCode.installedPath == nil
-                ? "Install the Claude Code CLI, then run claude in Terminal and finish signing in before connecting."
-                : "ClawBar couldn’t check the Claude Code version. Try connecting again."
-            throw FetchError(kind: .auth, message: message)
-        }
+    /// Uses an existing sign-in. Only setup opens the browser.
+    static func fetch(recheckCLIVersion: Bool = false, session: ClaudeSession = .shared) async throws -> Reading {
         try Task.checkCancellation()
-        let entry: (oauth: Credential.OAuth, identity: CredentialIdentity)
-        do {
-            entry = try await loadCredential(allowInteraction: allowInteraction, service: service)
-        } catch is KeychainAccessError where !allowInteraction {
-            // Give a concurrent Keychain update a chance to finish before changing the UI.
-            try await Task.sleep(for: .milliseconds(700))
-            entry = try await loadCredential(allowInteraction: false, service: service)
+        // Reset offers are only returned to claude-cli. The CLI is optional: without it the
+        // usage windows still load and the offers row reports itself unavailable.
+        let version = await versions.resolve(recheck: recheckCLIVersion)
+        var tokens = try await session.accessToken()
+        var (data, http) = try await requestUsage(token: tokens.accessToken, cliVersion: version)
+        if http.statusCode == 401 {
+            // Revoked or expired early. One forced refresh, then give up.
+            tokens = try await session.accessToken(replacing: tokens)
+            (data, http) = try await requestUsage(token: tokens.accessToken, cliVersion: version)
+            if http.statusCode == 401 {
+                try await session.signOut(afterRejectionOf: tokens)
+                throw FetchError(kind: .expired, message: ClaudeSession.endedMessage, credential: identity(of: tokens))
+            }
         }
-        try Task.checkCancellation()
+        let credential = identity(of: tokens)
+        let reading = try decode(data, statusCode: http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After"),
+                                 credential: credential)
+        let account = await accounts.resolve(using: usageRequest(token: tokens.accessToken, cliVersion: version),
+                                             digest: credential.digest)
+        return Reading(snapshot: reading.snapshot, resetOffers: reading.resetOffers, account: account,
+                       credential: credential, unavailableUsage: reading.unavailableUsage)
+    }
 
+    /// Stable for one sign-in across its refreshes, so cached readings survive renewal.
+    static func identity(of tokens: ClaudeTokens) -> CredentialIdentity {
+        CredentialIdentity(service: KeychainTokenStorage.account, accessToken: tokens.signInID.uuidString)
+    }
+
+    private static func usageRequest(token: String, cliVersion: String?) -> URLRequest {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!)
-        request.setValue("Bearer \(entry.oauth.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        // The verified response includes grants for the installed Claude Code version.
-        request.setValue("claude-cli/\(version) (external, cli)", forHTTPHeaderField: "User-Agent")
-        let (data, response): (Data, URLResponse)
+        request.setValue(cliVersion.map { "claude-cli/\($0) (external, cli)" } ?? ClaudeOAuth.userAgent,
+                         forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    private static func requestUsage(token: String, cliVersion: String?) async throws -> (Data, HTTPURLResponse) {
         do {
-            (data, response) = try await session.data(for: request, delegate: DirectRequest())
+            let (data, response) = try await session.data(for: usageRequest(token: token, cliVersion: cliVersion),
+                                                          delegate: RejectHTTPRedirects())
+            guard let http = response as? HTTPURLResponse else { throw unavailable() }
+            return (data, http)
+        } catch let error as FetchError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            throw FetchError(kind: .other, message: "ClawBar couldn’t reach Anthropic. Try again.", credential: entry.identity)
+            throw FetchError(kind: .other, message: "ClawBar couldn’t reach Anthropic. Try again.")
         }
-        guard let http = response as? HTTPURLResponse else { throw unavailable(credential: entry.identity) }
-        let reading = try decode(data, statusCode: http.statusCode, retryAfter: http.value(forHTTPHeaderField: "Retry-After"),
-                                 credential: entry.identity)
-        let account = await accounts.resolve(using: request, digest: entry.identity.digest)
-        return Reading(snapshot: reading.snapshot, resetOffers: reading.resetOffers, account: account,
-                       credential: entry.identity, unavailableUsage: reading.unavailableUsage)
     }
 
     static func decode(_ data: Data, statusCode: Int = 200, retryAfter: String? = nil,
@@ -301,7 +274,7 @@ enum ClaudeCodeUsageClient {
         let retryAt = retryDate(retryAfter, now: now)
         switch statusCode {
         case 200: break
-        case 401: throw FetchError(kind: .expired, message: renewalMessage, retryAt: retryAt, credential: credential)
+        case 401: throw FetchError(kind: .expired, message: ClaudeSession.endedMessage, retryAt: retryAt, credential: credential)
         case 403:
             throw FetchError(kind: .auth, message: "Claude denied usage access for this sign-in.", retryAt: retryAt,
                              credential: credential)
@@ -353,123 +326,13 @@ enum ClaudeCodeUsageClient {
         var request = usageRequest
         request.url = URL(string: "https://api.anthropic.com/api/oauth/profile")!
         request.timeoutInterval = 4
-        guard let (data, response) = try? await session.data(for: request, delegate: DirectRequest()),
+        guard let (data, response) = try? await session.data(for: request, delegate: RejectHTTPRedirects()),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONDecoder().decode(Account.self, from: data)
     }
 
     private static func unavailable(credential: CredentialIdentity? = nil, retryAt: Date? = nil) -> FetchError {
         FetchError(kind: .other, message: "Claude didn’t return a usable reading.", retryAt: retryAt, credential: credential)
-    }
-
-    private static let renewalMessage = "Open Claude Code with this profile to renew your sign-in, then try again."
-
-    private static func loadCredential(allowInteraction: Bool, service: String?) async throws -> (oauth: Credential.OAuth, identity: CredentialIdentity) {
-        // Dispatch work does not inherit the calling Swift task’s cancellation state.
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in
-                credentialQueue.async {
-                    continuation.resume(with: Result {
-                        try readCredential(allowInteraction: allowInteraction, service: service) {
-                            if cancelled.withLock({ $0 }) { throw CancellationError() }
-                        }
-                    })
-                }
-            }
-        } onCancel: {
-            cancelled.withLock { $0 = true }
-        }
-    }
-
-    static func selectCredentialService(from services: [String], requested: String?) throws -> String {
-        let matches = services.filter { service in
-            if let requested, requested != service { return false }
-            return service == keychainService || service.range(of: #"^Claude Code-credentials-[0-9a-f]{8}$"#,
-                                                                options: .regularExpression) != nil
-        }
-        guard !matches.isEmpty else {
-            throw FetchError(kind: .chooseProfile, message: "No sign-in was found for this Claude Code profile. Run claude in Terminal to sign in, or choose the profile folder you use.")
-        }
-        guard matches.count == 1 else {
-            let message = Set(matches).count == 1
-                ? "More than one Keychain item matches this profile. ClawBar couldn’t identify the active item."
-                : "Multiple Claude Code sign-ins were found. Choose the profile you want ClawBar to use."
-            throw FetchError(kind: .chooseProfile, message: message)
-        }
-        return matches[0]
-    }
-
-    private static func readCredential(allowInteraction: Bool, service: String?, checkCancellation: () throws -> Void)
-        throws -> (Credential.OAuth, CredentialIdentity) {
-        try checkCancellation()
-        let environment = ProcessInfo.processInfo.environment
-        let username = environment["USER"].flatMap { $0.isEmpty ? nil : $0 } ?? NSUserName()
-        let account = username.range(of: #"^[a-zA-Z0-9._-]+$"#, options: .regularExpression) != nil
-            ? username : "claude-code-user"
-        let requested = service ?? Profile.configured(in: environment)?.service
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-        ]
-        if let requested { query[kSecAttrService as String] = requested }
-        // Discovery reads item attributes with prompts disabled. Only the selected item’s
-        // secret is requested, and that read is interactive only after Connect.
-        query[kSecReturnAttributes as String] = true
-        let (searchStatus, items) = copyCredential(query as CFDictionary, allowInteraction: false)
-        if isAccessError(searchStatus) { throw KeychainAccessError() }
-        guard searchStatus == errSecSuccess || searchStatus == errSecItemNotFound else { throw unavailable() }
-        let attributes = (items as? [[String: Any]]) ?? (items as? [String: Any]).map { [$0] } ?? []
-        let selected = try selectCredentialService(from: attributes.compactMap { $0[kSecAttrService as String] as? String },
-                                                   requested: requested)
-        query.removeValue(forKey: kSecReturnAttributes as String)
-        query[kSecAttrService as String] = selected
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecReturnData as String] = true
-        try checkCancellation()
-        let (status, item) = copyCredential(query as CFDictionary, allowInteraction: allowInteraction)
-        if status == errSecItemNotFound {
-            throw FetchError(kind: .auth, message: "Run claude in Terminal and finish signing in before connecting.")
-        }
-        if isAccessError(status) {
-            throw KeychainAccessError()
-        }
-        guard status == errSecSuccess, let data = item as? Data else {
-            throw FetchError(kind: .auth, message: "Connect again and choose Always Allow if macOS asks for Keychain access.")
-        }
-        guard let oauth = (try? JSONDecoder().decode(Credential.self, from: data))?.claudeAiOauth,
-              oauth.scopes.contains("user:profile"), !oauth.accessToken.isEmpty else {
-            throw FetchError(kind: .auth, message: "Claude Code’s sign-in doesn’t include usage access.")
-        }
-        let identity = CredentialIdentity(service: selected, accessToken: oauth.accessToken)
-        guard oauth.expiresAt > Date().timeIntervalSince1970 * 1000 else {
-            throw FetchError(kind: .expired, message: renewalMessage, credential: identity)
-        }
-        return (oauth, identity)
-    }
-
-    private static func isAccessError(_ status: OSStatus) -> Bool {
-        status == errSecInteractionNotAllowed || status == errSecAuthFailed || status == errSecUserCanceled
-    }
-
-    private static func copyCredential(_ query: CFDictionary, allowInteraction: Bool) -> (OSStatus, CFTypeRef?) {
-        // The legacy file-based Keychain ignores per-query authentication contexts.
-        // Only the setup button enables interaction. The serial queue scopes this flag to the read.
-        var previous = DarwinBoolean(true)
-        if !allowInteraction {
-            guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
-                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
-                return (errSecInteractionNotAllowed, nil)
-            }
-        }
-        defer {
-            if !allowInteraction { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
-        }
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query, &result)
-        return (status, result)
     }
 
     static func probeCLIVersion(at path: String, timeout: TimeInterval = 5) async -> String? {
@@ -511,5 +374,14 @@ enum ClaudeCodeUsageClient {
               let match = text.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+\b"#, options: .regularExpression)
         else { return nil }
         return String(text[match])
+    }
+}
+
+final class RejectHTTPRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
