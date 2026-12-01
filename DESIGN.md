@@ -8,7 +8,7 @@ minimal footprint.
 ClawBar reads the 5-hour and weekly usage windows, usage credits when supplied, and
 banked reset offers from the same undocumented Anthropic usage response. These are
 read-only checks. [VERIFICATION.md](VERIFICATION.md) records the inference-based
-probe used by 0.6.0 and earlier.
+probe used by 0.5.10 and earlier.
 
 ## 2. Poll policy
 
@@ -85,7 +85,8 @@ Sources/ClawBar/
     StatusItemController.swift NSStatusItem ownership, change-gated updates
     BarRendering.swift         snapshot -> segments -> attributed string; symbol cache
   Data/
-    ClaudeCodeUsageClient.swift  read-only usage checks and Keychain access
+    ClaudeCodeUsageClient.swift  read-only usage checks
+    ClaudeSignIn.swift         ClawBar's own OAuth sign-in, token storage and renewal
     UsageSnapshot.swift        model, health bands, duration formatting
     PollScheduler.swift        the interval table in §2
     ActivityMonitor.swift      FSEvents on ~/.claude
@@ -100,13 +101,14 @@ Sources/ClawBar/
   UI/
     PopoverView.swift          the dropdown
     SettingsView.swift
-    ClaudeCodeConnectionSetupView.swift  first-run and upgrade consent
+    ClaudeSignInView.swift     sign-in window
     ShortcutRecorder.swift
 Resources/Info.plist           LSUIElement = YES
 ```
 
-UI state runs on the main actor. Claude Code version checks and Keychain reads use
-dedicated queues. Usage and profile requests are asynchronous.
+UI state runs on the main actor. Claude Code version checks use a dedicated queue.
+The session actor coordinates Keychain access and token renewal. Usage and profile
+requests are asynchronous.
 
 **Minimum target: macOS 14.** Buys `@Observable`, mature `SMAppService`, and current
 `MenuBarExtra` behaviour.
@@ -261,15 +263,15 @@ Per the verified error shapes:
 |---|---|---|---|
 | `ok` | `⟨clock⟩ 7% · 28m` | by severity | usable response |
 | `loading` | `…` | normal | first poll in flight |
-| `noToken` | `Finish setup` | warning | Claude Code access hasn’t been granted |
-| `needsAuth` | `Reconnect` | warning | sign-in or Keychain access needed |
+| `noToken` | `Sign in` | warning | not signed in |
+| `needsAuth` | `Sign in` | warning | the sign-in ended (monthly, or revoked) |
 | `failed` | `—`, tooltip carries the reason | warning | usage check failed |
 
 A missing usage window renders `—`. On a temporary failure or HTTP 429, ClawBar
 retains the last good reading, labels cached offers with their last check time, and
 honours Retry-After. Expired offers are removed from the display.
 
-### Historical probe model through 0.6.0
+### Historical probe model through 0.5.10
 
 `claude-haiku-4-5-20251001` worked in the latest live check. Earlier attempts with other
 models returned 429, but that does not establish universal model restrictions. The app
@@ -375,18 +377,104 @@ notifications created by that run.
 
 ---
 
-## 6. Claude Code connection
+## 6. Signing in
 
-On upgrade from 0.6.0, the existing app identity preserves the user’s preferences.
-The first launch shows the connection explanation. Only the Connect button permits a
-macOS prompt for the `Claude Code-credentials` item. ClawBar records the connection
-after a successful read from Anthropic. Later reads run with Keychain interaction
-disabled. The prior setup token stays in Keychain for rollback and remains unused by
-the upgraded app.
+ClawBar signs in through the browser with OAuth (authorization code + PKCE), keeps its
+own tokens in its own Keychain item, and renews them itself. `ClaudeSignIn.swift`.
 
-ClawBar uses the access token for read-only usage and account checks and saves no
-copy. Claude Code owns sign-in renewal. Projections and alert state are scoped to the
-verified account, so history written before that association is unverified and skipped.
+### Why not borrow Claude Code's sign-in
+
+ClawBar 0.6.1 and 0.6.2 read the access token from Claude Code's
+`Claude Code-credentials` Keychain item. That caused two interruptions that both
+appeared as a reconnect prompt.
+
+- **That access token lasts hours and only Claude Code renews it.** Close Claude Code for
+  an evening and ClawBar holds a dead token. Users saw "Reconnect" a while after every
+  launch, apparently at random.
+- **The item belongs to another app.** macOS asks before letting ClawBar read it, and
+  Claude Code rewrites the item each time it renews, which appears to reset the approval.
+  Reads ran with prompts disabled, so they failed quietly into "Reconnect" too.
+
+DexBar avoids this because Codex ships an `app-server` that answers usage questions while
+owning its own sign-in. Claude Code (checked at 2.1.326) has nothing equivalent.
+
+### Why not the setup token
+
+`claude setup-token` lasts a year, but it carries `user:inference` only.
+`/api/oauth/usage` requires `user:profile`. Observed 2026-12-01: `403 permission_error`,
+`OAuth token does not meet scope requirement user:profile`. The 403 rather than a 401
+also showed the token itself was still valid.
+
+### The flow
+
+| | |
+|---|---|
+| Authorize | `https://claude.com/cai/oauth/authorize` |
+| Token | `https://platform.claude.com/v1/oauth/token` (JSON body) |
+| Client ID | `9d1c250a-e61b-44d9-88ed-5944d1962f5e` — Claude Code's |
+| Redirect | `http://localhost:<port>/callback`, a one-shot loopback listener |
+| Scope | `user:profile` only |
+
+Values read from the Claude Code 2.1.326 binary. **Anthropic offers no OAuth client for
+third-party apps**, so this borrows Claude Code's public client ID. That is impersonation,
+it could be cut off without notice, and the approval page names Claude Code. The sign-in
+window says so plainly rather than letting the page surprise anyone.
+
+The scope is `user:profile`. The token cannot send messages or spend the plan. ClawBar
+checks the scope returned at sign-in and renewal. The token transport rejects HTTP
+redirects so credentials stay with the configured endpoint.
+
+### Renewal, and the two ways it can still go wrong
+
+Observed: the access token lasts **8 hours**. The refresh token lasts **~29 days and does
+not slide**, so a browser sign-in is needed about monthly. Claude Code is on the same
+policy. Refresh tokens **rotate strictly**: the previous one is rejected with
+`invalid_grant` as soon as a new one is issued.
+
+Token rotation drives how ClawBar handles renewal.
+
+- **The rotated token is held in memory before the Keychain write.** The old one is
+  already dead, so a failed write must not lose the new one. If the write fails, the
+  in-memory token is used and the write is retried on the next access. On automatic
+  expiry, Keychain retains only the rejected credential’s fingerprint so a process
+  holding its replacement can recover. A failed expiry write is retried on the next
+  access while the stored credential still matches. Explicit Sign Out removes the entry.
+- **Refreshes are serialised.** Callers inside an app process await the refresh already in
+  flight. The app and diagnostics also share a file lock per build channel for token
+  renewal and Keychain writes. A waiting process rechecks Keychain before renewing or
+  deleting tokens. The lock file contains no credentials. A save retry does not
+  satisfy forced renewal after a usage request rejects the same access token.
+  Background Keychain reads and writes suppress authentication dialogs.
+- **Sign-out and a new sign-in supersede pending refreshes.** A late response cannot
+  restore credentials after sign-out or discard a newer sign-in.
+
+An expired refresh token or an `invalid_grant` response ends the sign-in. Network failures,
+5xx responses, and other 400s keep the tokens and retry with the normal backoff.
+`ClaudeSignInTests` covers renewal, sign-out, and browser callbacks.
+
+A usage `401` forces one refresh and a retry before signing out.
+ClawBar closes setup once it saves the credentials to Keychain, then checks usage in the
+background. A temporary failure fetching usage leaves the connection in place so
+normal polling can retry. Before opening setup on launch, ClawBar checks its own
+Keychain item and reconciles the preference. A temporarily unavailable Keychain
+leaves the preference in place. ClawBar keeps the previous Claude Code connection
+preferences for users who roll back to an earlier release.
+When the user signs out, ClawBar clears the connection after deleting the
+credentials. If deletion fails, Settings offers another attempt.
+
+### Identity
+
+Readings, reset offers and alert state are keyed to a sign-in ID generated at sign-in,
+not to the access token. An access token changes every eight hours, and keying to it
+discarded the cached reading on every renewal. Forecasts remain scoped to the verified
+account from `/api/oauth/profile`.
+
+### Reset offers need claude-cli
+
+With an honest `ClawBar/…` User-Agent, `cedar_ember` returns `eligible: false,
+ineligible_reason: "surface"`. ClawBar treats that as *unavailable*, not *none*. When the
+Claude Code CLI is installed, usage requests send `claude-cli/<installed version>` and
+offers load. The token endpoint and the usage windows work with the honest agent.
 
 ## 7. Usage log
 
@@ -411,7 +499,7 @@ against it would be a lie. Logged resets land a clean `+7.000 days` apart and ut
 drops straight to zero rather than decaying, so it is fixed. The 7d row shows a countdown
 on that basis (VERIFICATION.md).
 
-**The inference probes used through 0.6.0 anchored a 5-hour session window.** `r5` advances during periods of
+**The inference probes used through 0.5.10 anchored a 5-hour session window.** `r5` advances during periods of
 pure idle heartbeat in those builds. The window started at 0% utilisation.
 
 A third use emerged that was not planned: it is the only source of history long enough to

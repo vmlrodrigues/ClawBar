@@ -24,7 +24,7 @@ enum ClawBarMain {
                 ? CommandLine.arguments[i + 1] : "/tmp/clawbar-onboarding.png"
             MainActor.assumeIsolated {
                 let renderer = ImageRenderer(
-                    content: ClaudeCodeConnectionSetupView(model: .preview(snapshot: nil, state: .noToken), onConnect: { _ in })
+                    content: ClaudeSignInView(model: .preview(snapshot: nil, state: .noToken), onSignIn: {}, onCancel: {})
                         .environment(\.colorScheme, .dark)
                         .background(Color.black)
                 )
@@ -545,6 +545,7 @@ enum ClawBarMain {
                                     resetOffers: offers)
                 } else {
                     model = AppModel()
+                    _ = try? await model.restoreSavedSignIn()
                     await model.refresh()
                     if args.contains("--live-refresh") {
                         guard let snapshot = model.snapshot else {
@@ -596,6 +597,7 @@ enum ClawBarMain {
             let done = Finished()
             Task { @MainActor in
                 let model = AppModel()
+                _ = try? await model.restoreSavedSignIn()
                 await model.refresh()
                 if let window = model.snapshot?.weekly {
                     print("Weekly usage: \(window.percent)% · resets \(clockTime(window.resetsAt))")
@@ -605,7 +607,7 @@ enum ClawBarMain {
                         print("Forecast unavailable.")
                     }
                 } else {
-                    print(model.connectionMessage ?? "No weekly usage. Connect Claude Code in ClawBar.")
+                    print(model.connectionMessage ?? "No weekly usage. Sign in to Claude in ClawBar.")
                 }
                 done.flag = true
             }

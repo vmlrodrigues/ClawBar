@@ -84,33 +84,35 @@ after a full day of readings in that window.
 
 - macOS 14 or later, on **Apple Silicon** — there is no Intel build
 - A Claude **Pro** or **Max** subscription
-- **Claude Code CLI** installed and signed in to your Claude subscription in Terminal
 
-Claude Desktop users also need to complete the Terminal sign-in below.
+The Claude Code CLI is optional. With it installed, ClawBar can also show limit-reset
+offers, which Anthropic only returns to Claude Code.
 
 ## Install
 
-1. Install the **Claude Code CLI**. [Claude Code installation guide](https://code.claude.com/docs/en/quickstart#step-1-install-claude-code)
-2. Open **Terminal**, run `claude`, and follow the browser prompts to sign in with
-   your Claude subscription. Wait until the Claude Code prompt appears in Terminal.
-   You can close Terminal once sign-in is complete.
-3. [**Download ClawBar.dmg**](https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg)
+1. [**Download ClawBar.dmg**](https://github.com/vmlrodrigues/ClawBar/releases/latest/download/ClawBar.dmg)
    and drag it to Applications.
-4. Launch ClawBar, read the Keychain explanation, and click **Connect Claude Code**.
-   If macOS asks for access to **Claude Code-credentials**,
-   choose **Always Allow** to let ClawBar reconnect silently on later launches.
+2. Launch ClawBar and click **Sign In with Claude…**.
+3. Approve the request in your browser, then return to ClawBar.
 
-### Upgrading from 0.6.0
+That is the whole setup. ClawBar keeps itself signed in: it renews its own access every
+few hours, and Claude asks you to sign in again about once a month.
 
-ClawBar keeps your menu bar preferences, keyboard shortcuts, and alert settings.
-If this installation already has a saved Claude Code connection and valid Keychain
-approval, it reconnects silently. On a first connection, complete the Terminal sign-in
-above, then connect in ClawBar. The previous setup token stays in Keychain. If setup
-finds multiple Claude Code profiles, it asks which one to use and remembers it.
+**The approval page names Claude Code, not ClawBar.** Anthropic offers no sign-in for
+third-party apps, so ClawBar signs in exactly the way Claude Code does, using Claude Code's
+public client ID. It asks only for read-only access to your usage and account details.
+It cannot send messages, read conversations or spend your plan.
 
-If the sign-in expires, ClawBar shows when it last checked your reset offers. Run
-`claude` in Terminal using the same profile to renew the sign-in, then refresh ClawBar.
-If macOS stops granting access, select **Reconnect…** in the popover.
+### Upgrading from 0.6.2 or earlier
+
+The first time you open the update, click **Sign In with Claude…** and approve the request
+in your browser. Your menu bar preferences, shortcuts and alert settings carry over.
+ClawBar renews its own sign-in in the background and leaves Claude Code’s Keychain item
+alone. You can keep Claude Code closed.
+
+If you used a `claude setup-token` in 0.5.10 or earlier, you can delete
+`com.victorrodrigues.ClawBar` / `setup-token` in Keychain Access when you no longer need
+to roll back.
 
 ## How it works
 
@@ -135,7 +137,7 @@ build ClawBar from those endpoints — they would learn how many tokens their AP
 burned, not how much of their plan was left.
 
 ClawBar reads subscription usage and reset offers from an undocumented Anthropic
-endpoint. It checks each usage window independently, shows when it last checked
+endpoint, `api.anthropic.com/api/oauth/usage`, using its own sign-in. It checks each usage window independently, shows when it last checked
 cached offers, and respects server retry instructions. A reading can differ from Claude’s
 Usage page because of timing or precision.
 
@@ -154,8 +156,11 @@ while Claude Code is active or recently active, and when a reading is at least 8
 
 ## Privacy
 
-- Your sign-in stays in Claude Code’s Keychain item. ClawBar saves no copy of the token.
-- The only network destinations are `api.anthropic.com` and this repository, for updates.
+- Your sign-in lives in ClawBar’s own Keychain item. ClawBar never reads Claude Code’s
+  Keychain item, so macOS has no reason to ask for access to it.
+- The sign-in is read-only (`user:profile`). It cannot send messages or use your plan.
+- Network destinations: `api.anthropic.com` for usage, `platform.claude.com` to renew the
+  sign-in, and this repository for updates. Signing in opens `claude.com` in your browser.
   No telemetry, no analytics.
 - The optional usage log at `~/Library/Application Support/ClawBar/usage-log.jsonl`
   records utilisation percentages and reset timestamps. No token, no prompts, no
