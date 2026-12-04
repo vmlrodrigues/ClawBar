@@ -201,6 +201,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
             XCTAssertEqual(model.state, .ok)
             XCTAssertNil(model.snapshot?[keyPath: cleared.keyPath])
             XCTAssertNil(model.staleUsageCheckedAt(cleared))
+            XCTAssertEqual(model.snapshot?.sessionNotStarted, cleared == .session)
             XCTAssertEqual(model.snapshot?[keyPath: retained.keyPath], initial.snapshot[keyPath: retained.keyPath])
             XCTAssertEqual(model.staleUsageCheckedAt(retained), now)
         }

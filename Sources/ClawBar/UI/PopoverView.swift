@@ -430,23 +430,26 @@ struct PopoverView: View {
     }
 
     private var windows: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let snapshot = model.snapshot
+        return VStack(alignment: .leading, spacing: 14) {
             // The session projection is usually nil by design — it appears only when
             // heading somewhere worth knowing about. See sessionDisplayThreshold.
             WindowRow(title: "Current session",
-                      subtitle: resetLine(model.snapshot?.session, cachedAt: model.staleUsageCheckedAt(.session)),
-                      utilization: model.snapshot?.session?.utilization,
+                      subtitle: snapshot?.sessionNotStarted == true
+                          ? "Starts with your first message"
+                          : resetLine(snapshot?.session, cachedAt: model.staleUsageCheckedAt(.session)),
+                      utilization: snapshot?.sessionUtilization,
                       projection: model.sessionProjection)
             Divider()
             WindowRow(title: "All models",
-                      subtitle: resetLine(model.snapshot?.weekly, cachedAt: model.staleUsageCheckedAt(.weekly)),
-                      utilization: model.snapshot?.weekly?.utilization,
+                      subtitle: resetLine(snapshot?.weekly, cachedAt: model.staleUsageCheckedAt(.weekly)),
+                      utilization: snapshot?.weekly?.utilization,
                       projection: model.weeklyProjection,
                       showsRange: showsRangeOverride ?? prefs.showsWeeklyForecastRange)
 
             // Only meaningful once credits are actually being consumed; the official
             // panel shows no meter at zero either.
-            if let credits = model.snapshot?.credits, credits.utilization > 0 {
+            if let credits = snapshot?.credits, credits.utilization > 0 {
                 Divider()
                 WindowRow(title: "Usage credits",
                           subtitle: credits.resetsAt.map { "Resets \(resetDescription($0, relativeTo: now))" } ?? "Extra usage",

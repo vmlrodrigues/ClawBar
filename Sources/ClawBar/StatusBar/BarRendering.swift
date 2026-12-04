@@ -63,9 +63,10 @@ func formatWindow(_ window: UsageWindow?, format: BarFormat, now: Date) -> Strin
 /// duration-shaped token reads as a countdown. A glyph cannot be.
 func barSegments(_ snapshot: Snapshot, mode: BarMode, format: BarFormat, now: Date) -> [BarSegment] {
     func session(_ f: BarFormat) -> BarSegment {
-        BarSegment(symbol: "clock",
-                   text: formatWindow(snapshot.session, format: f, now: now),
-                   health: Health.of(snapshot.session?.percent ?? 0))
+        let text = snapshot.sessionNotStarted
+            ? (f == .time ? "Not started" : "0%")
+            : formatWindow(snapshot.session, format: f, now: now)
+        return BarSegment(symbol: "clock", text: text, health: Health.of(snapshot.session?.percent ?? 0))
     }
     func weekly(_ f: BarFormat) -> BarSegment {
         BarSegment(symbol: "calendar",
@@ -73,8 +74,9 @@ func barSegments(_ snapshot: Snapshot, mode: BarMode, format: BarFormat, now: Da
                    health: Health.of(snapshot.weekly?.percent ?? 0))
     }
     // Keep the user's preference for when both windows are available again.
-    if snapshot.session == nil, snapshot.weekly != nil { return [weekly(format)] }
-    if snapshot.weekly == nil, snapshot.session != nil { return [session(format)] }
+    let hasSession = snapshot.sessionUtilization != nil
+    if !hasSession, snapshot.weekly != nil { return [weekly(format)] }
+    if snapshot.weekly == nil, hasSession { return [session(format)] }
     switch mode {
     case .session: return [session(format)]
     case .weekly:  return [weekly(format)]

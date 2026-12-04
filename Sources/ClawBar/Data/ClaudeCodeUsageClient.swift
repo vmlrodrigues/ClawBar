@@ -305,7 +305,8 @@ enum ClaudeCodeUsageClient {
         var unavailableUsage: Set<UsageMeter> = []
         if !sessionKnown { unavailableUsage.insert(.session) }
         if !weeklyKnown { unavailableUsage.insert(.weekly) }
-        let snapshot = Snapshot(session: session, weekly: weekly, credits: response.credits, fetchedAt: now)
+        let snapshot = Snapshot(session: session, weekly: weekly, credits: response.credits,
+                                fetchedAt: now, sessionNotStarted: response.sessionInactive)
         return Reading(snapshot: snapshot, resetOffers: response.resetOffers, account: nil,
                        credential: credential, unavailableUsage: unavailableUsage)
     }

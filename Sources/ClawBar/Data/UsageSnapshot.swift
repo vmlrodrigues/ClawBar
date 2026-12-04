@@ -21,6 +21,12 @@ struct Snapshot: Equatable {
     var weekly: UsageWindow?
     var credits: UsageCredits? = nil
     var fetchedAt: Date
+    /// Claude explicitly reported an inactive session. There is no reset time yet.
+    var sessionNotStarted = false
+
+    var sessionUtilization: Double? {
+        session?.utilization ?? (sessionNotStarted ? 0 : nil)
+    }
 }
 
 enum UsageMeter: Hashable {
