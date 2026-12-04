@@ -537,7 +537,8 @@ enum ClawBarMain {
                     let offers: [LimitResetOffer]? = sampleStandard
                         ? [LimitResetOffer(remaining: 2, startsAt: nil, expiresAt: now.addingTimeInterval(5 * 86_400))]
                         : nil
-                    model = .preview(snapshot: Snapshot(session: session, weekly: weekly, fetchedAt: now),
+                    model = .preview(snapshot: Snapshot(session: session, weekly: weekly, fetchedAt: now,
+                                                       sessionNotStarted: !sampleStandard),
                                     state: .ok,
                                     weeklyProjection: Projection(ratePerDay: 11, projectedPercent: 89,
                                         daysRemaining: 6.8, outlook: .mayRunOut, limitReachedAt: nil,
