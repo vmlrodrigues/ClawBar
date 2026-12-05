@@ -74,20 +74,22 @@ final class UsageReliabilityTests: XCTestCase {
 
     func testUnstartedSessionShowsZeroAlongsideFreshWeek() throws {
         let reset = ISO8601DateFormatter().string(from: now.addingTimeInterval(6 * 86_400))
-        let body = #"{"five_hour":null,"seven_day":{"utilization":1,"resets_at":"\#(reset)"}}"#
-        let reading = try ClaudeCodeUsageClient.decode(Data(body.utf8), now: now)
-        let snapshot = reading.snapshot
-        XCTAssertNil(snapshot.session)
-        XCTAssertEqual(snapshot.sessionUtilization, 0)
-        XCTAssertEqual(snapshot.weekly?.percent, 1)
-        XCTAssertTrue(reading.unavailableUsage.isEmpty)
+        for inactive in ["null", #"{"utilization":0,"resets_at":null}"#] {
+            let body = #"{"five_hour":\#(inactive),"seven_day":{"utilization":1,"resets_at":"\#(reset)"}}"#
+            let reading = try ClaudeCodeUsageClient.decode(Data(body.utf8), now: now)
+            let snapshot = reading.snapshot
+            XCTAssertNil(snapshot.session)
+            XCTAssertEqual(snapshot.sessionUtilization, 0, inactive)
+            XCTAssertEqual(snapshot.weekly?.percent, 1)
+            XCTAssertTrue(reading.unavailableUsage.isEmpty, inactive)
 
-        let both = barSegments(snapshot, mode: .both, format: .percentTime, now: now)
-        XCTAssertEqual(both.map(\.text), ["0%", "1%"])
-        let session = barSegments(snapshot, mode: .session, format: .percentTime, now: now)
-        XCTAssertEqual(session.map(\.text), ["0%"])
-        let timeOnly = barSegments(snapshot, mode: .session, format: .time, now: now)
-        XCTAssertEqual(timeOnly.map(\.text), ["Not started"])
+            let both = barSegments(snapshot, mode: .both, format: .percentTime, now: now)
+            XCTAssertEqual(both.map(\.text), ["0%", "1%"])
+            let session = barSegments(snapshot, mode: .session, format: .percentTime, now: now)
+            XCTAssertEqual(session.map(\.text), ["0%"])
+            let timeOnly = barSegments(snapshot, mode: .session, format: .time, now: now)
+            XCTAssertEqual(timeOnly.map(\.text), ["Not started"])
+        }
 
         let started = try ClaudeCodeUsageClient.decode(response(session: "0", weekly: "1"), now: now).snapshot
         XCTAssertFalse(started.sessionNotStarted)
@@ -109,6 +111,15 @@ final class UsageReliabilityTests: XCTestCase {
             XCTAssertNil(partial.session, value)
             XCTAssertNil(partial.sessionUtilization, value)
             XCTAssertNotNil(partial.weekly)
+        }
+        let reset = ISO8601DateFormatter().string(from: now.addingTimeInterval(86_400))
+        for invalid in [#"{"utilization":1,"resets_at":null}"#,
+                        #"{"utilization":0}"#,
+                        #"{"utilization":0,"resets_at":"unknown"}"#] {
+            let body = #"{"five_hour":\#(invalid),"seven_day":{"utilization":1,"resets_at":"\#(reset)"}}"#
+            let partial = try ClaudeCodeUsageClient.decode(Data(body.utf8), now: now)
+            XCTAssertNil(partial.snapshot.sessionUtilization, invalid)
+            XCTAssertEqual(partial.unavailableUsage, [.session], invalid)
         }
         let ended = try ClaudeCodeUsageClient.decode(response(weeklyReset: now), now: now).snapshot
         XCTAssertNil(ended.weekly)

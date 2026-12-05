@@ -189,6 +189,7 @@ final class ClaudeCodeUsageTests: XCTestCase {
 
         let cases: [(cleared: UsageMeter, retained: UsageMeter, body: String)] = [
             (.session, .weekly, #"{"five_hour":null}"#),
+            (.session, .weekly, #"{"five_hour":{"utilization":0,"resets_at":null}}"#),
             (.session, .weekly, #"{"five_hour":null,"seven_day":{"utilization":"unavailable"}}"#),
             (.weekly, .session, #"{"seven_day":null}"#),
         ]
