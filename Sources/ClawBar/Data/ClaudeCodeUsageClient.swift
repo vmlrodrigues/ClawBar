@@ -122,15 +122,31 @@ enum ClaudeCodeUsageClient {
     private struct Response: Decodable {
         struct Window: Decodable {
             let utilization: Double
-            let resets_at: Date
+            let resetsAt: Date?
+
+            private enum CodingKeys: String, CodingKey {
+                case utilization
+                case resetsAt = "resets_at"
+            }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                utilization = try fields.decode(Double.self, forKey: .utilization)
+                // An explicit null can mean the session hasn't started. A missing or
+                // malformed reset field is still an incomplete reading.
+                resetsAt = try fields.decodeNil(forKey: .resetsAt) ? nil : fields.decode(Date.self, forKey: .resetsAt)
+            }
+
+            var isInactive: Bool { utilization == 0 && resetsAt == nil }
 
             func isValid(at now: Date) -> Bool {
-                (0...100).contains(utilization) && resets_at < now.addingTimeInterval(366 * 86_400)
+                guard let resetsAt else { return false }
+                return (0...100).contains(utilization) && resetsAt < now.addingTimeInterval(366 * 86_400)
             }
 
             func usage(at now: Date) -> UsageWindow? {
-                guard isValid(at: now), resets_at > now else { return nil }
-                return UsageWindow(utilization: utilization / 100, resetsAt: resets_at,
+                guard let resetsAt, resetsAt > now, isValid(at: now) else { return nil }
+                return UsageWindow(utilization: utilization / 100, resetsAt: resetsAt,
                                    status: utilization < 100 ? "allowed" : "rejected")
             }
         }
@@ -197,7 +213,7 @@ enum ClaudeCodeUsageClient {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             session = try? fields.decode(Window.self, forKey: .session)
             weekly = try? fields.decode(Window.self, forKey: .weekly)
-            sessionInactive = (try? fields.decodeNil(forKey: .session)) == true
+            sessionInactive = (try? fields.decodeNil(forKey: .session)) == true || session?.isInactive == true
             weeklyInactive = (try? fields.decodeNil(forKey: .weekly)) == true
             resetOffers = (try? fields.decode(Inventory.self, forKey: .inventory))?.offers
             credits = (try? fields.decode(ExtraUsage.self, forKey: .extraUsage))?.credits
